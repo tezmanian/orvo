@@ -290,6 +290,37 @@ func TestRoles(t *testing.T) {
 	wantCode(t, err, action.CodeInvalidRequest)
 }
 
+func TestHostList(t *testing.T) {
+	f := newFakeDocker(t)
+	d, _ := newDispatcher(t, map[string]*Client{"nas": f.client(t), "local": f.client(t)})
+	got, err := run(d, "viewer", ActionHostList, HostListTarget, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(got)
+	if string(raw) != `{"hosts":[{"name":"local"},{"name":"nas"}]}` {
+		t.Errorf("json = %s", raw)
+	}
+	// Other targets are rejected; the placeholder is never a valid endpoint name.
+	_, err = run(d, "viewer", ActionHostList, "local", "")
+	wantCode(t, err, action.CodeInvalidRequest)
+	if endpointNameRE.MatchString(HostListTarget) {
+		t.Errorf("%q must not be a valid endpoint name", HostListTarget)
+	}
+}
+
+func TestHostListWithoutEndpoints(t *testing.T) {
+	d, _ := newDispatcher(t, map[string]*Client{})
+	got, err := run(d, "viewer", ActionHostList, HostListTarget, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(got)
+	if string(raw) != `{"hosts":[]}` {
+		t.Errorf("json = %s", raw)
+	}
+}
+
 func TestActionsAreRegisteredWithRoles(t *testing.T) {
 	_, reg := newDispatcher(t, map[string]*Client{})
 	want := map[string]struct {
@@ -297,6 +328,7 @@ func TestActionsAreRegisteredWithRoles(t *testing.T) {
 		destructive bool
 		streaming   bool
 	}{
+		ActionHostList:         {action.RoleViewer, false, false},
 		ActionHostInfo:         {action.RoleViewer, false, false},
 		ActionContainerList:    {action.RoleViewer, false, false},
 		ActionContainerInspect: {action.RoleViewer, false, false},

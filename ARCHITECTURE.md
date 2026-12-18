@@ -353,6 +353,9 @@ host, so it exists only in the executor. Mutating calls are limited to three fix
 **Actions** (the target is the endpoint name). Read actions need `viewer`, are not
 destructive:
 
+- `docker.host.list` (no params; the target is the fixed placeholder `_hosts`,
+  which can never be an endpoint name) -> `{hosts: [{name}]}`, sorted, names
+  only (no socket, address or certificate paths)
 - `docker.host.info` (no params) -> `HostInfo`
 - `docker.container.list` (`all`: bool) -> `{containers: ContainerSummary[]}`
 - `docker.container.inspect` (`id`: container ID or name, max 128 characters,

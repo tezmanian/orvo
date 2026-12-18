@@ -4,12 +4,14 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"sort"
 
 	"github.com/tezmanian/orvo/services/executor/internal/action"
 )
 
 // Action names.
 const (
+	ActionHostList         = "docker.host.list"
 	ActionHostInfo         = "docker.host.info"
 	ActionContainerList    = "docker.container.list"
 	ActionContainerInspect = "docker.container.inspect"
@@ -18,6 +20,22 @@ const (
 	ActionContainerRestart = "docker.container.restart"
 	ActionContainerLogs    = "docker.container.logs"
 )
+
+// HostListTarget is the fixed placeholder target of docker.host.list. The
+// envelope requires a target, but the action is not bound to an endpoint. It
+// starts with an underscore, so it can never be a valid endpoint name.
+const HostListTarget = "_hosts"
+
+// HostList is the result of docker.host.list: endpoint names only, never
+// sockets, addresses or certificate paths.
+type HostList struct {
+	Hosts []HostEntry `json:"hosts"`
+}
+
+// HostEntry is one configured Docker endpoint.
+type HostEntry struct {
+	Name string `json:"name"`
+}
 
 // containerIDRE restricts container identifiers (ID or name) so they cannot
 // carry path separators or query syntax.
@@ -46,6 +64,25 @@ func registerClients(reg *action.Registry, clients map[string]*Client) error {
 		return c, nil
 	}
 	specs := []action.Spec{
+		{
+			Name:    ActionHostList,
+			MinRole: action.RoleViewer,
+			Handler: func(_ context.Context, call action.Call) (any, error) {
+				if call.Target != HostListTarget {
+					return nil, &action.Error{Code: action.CodeInvalidRequest, Message: "invalid target", Reason: "docker.host.list needs the placeholder target"}
+				}
+				names := make([]string, 0, len(clients))
+				for name := range clients {
+					names = append(names, name)
+				}
+				sort.Strings(names)
+				list := HostList{Hosts: make([]HostEntry, 0, len(names))}
+				for _, name := range names {
+					list.Hosts = append(list.Hosts, HostEntry{Name: name})
+				}
+				return list, nil
+			},
+		},
 		{
 			Name:    ActionHostInfo,
 			MinRole: action.RoleViewer,
