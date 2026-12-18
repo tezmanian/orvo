@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../config/config.js';
-import { ExecutorClient, ExecutorClientError } from './executor.client.js';
+import { ExecutorActionError, ExecutorClient, ExecutorClientError } from './executor.client.js';
 
 // --- minimal DER encoder to create throw-away test certificates -------------
 // Node has no certificate generation API and the API must not gain a
@@ -239,8 +239,222 @@ describe('ExecutorClient', () => {
     const methods = Object.getOwnPropertyNames(ExecutorClient.prototype).filter(
       (m) => m !== 'constructor' && !m.startsWith('#'),
     );
-    expect(methods.filter((m) => !['health', 'onModuleDestroy', 'getJson'].includes(m))).toEqual(
-      [],
+    expect(
+      methods.filter(
+        (m) =>
+          ![
+            'health',
+            'onModuleDestroy',
+            'getJson',
+            'postJson',
+            'runAction',
+            'createCredential',
+            'replaceCredential',
+            'deleteCredential',
+            'listCredentials',
+          ].includes(m),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe('ExecutorClient credential actions', () => {
+  const actor = { id: 'user-1', role: 'admin' };
+  const SENTINEL = 'SENTINEL-secret-9f3a';
+  const meta = {
+    id: 'abc',
+    type: 'proxmox.token',
+    name: 'pve',
+    created: '2026-01-01T00:00:00Z',
+    updated: '2026-01-01T00:00:00Z',
+  };
+
+  interface Seen {
+    path: string;
+    body: Record<string, unknown>;
+  }
+
+  async function start(
+    reply: (seen: Seen) => { status: number; body: unknown } | { raw: string },
+  ): Promise<{ client: ExecutorClient; seen: Seen[] }> {
+    const material = pki();
+    const seen: Seen[] = [];
+    const server: Server = createServer(
+      {
+        key: material.server.keyPem,
+        cert: material.server.certPem,
+        ca: material.ca.certPem,
+        requestCert: true,
+        rejectUnauthorized: true,
+        minVersion: 'TLSv1.3',
+      },
+      (req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const entry = {
+            path: `${req.method} ${req.url}`,
+            body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+          };
+          seen.push(entry);
+          const out = reply(entry);
+          res.setHeader('Content-Type', 'application/json');
+          if ('raw' in out) {
+            res.end(out.raw);
+          } else {
+            res.statusCode = out.status;
+            res.end(JSON.stringify(out.body));
+          }
+        });
+      },
     );
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    cleanup.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const config = {
+      ...writeFiles({
+        cert: material.client.certPem,
+        key: material.client.keyPem,
+        ca: material.ca.certPem,
+      }),
+      executorUrl: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    };
+    const client = new ExecutorClient(config);
+    cleanup.push(() => client.onModuleDestroy());
+    return { client, seen };
+  }
+
+  it('sends the create envelope and validates the metadata', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: meta } }));
+    await expect(
+      client.createCredential(actor, { type: 'proxmox.token', name: 'pve', secret: SENTINEL }),
+    ).resolves.toEqual(meta);
+    expect(seen).toEqual([
+      {
+        path: 'POST /actions',
+        body: {
+          user: 'user-1',
+          role: 'admin',
+          action: 'credentials.entry.create',
+          target: 'proxmox.token',
+          params: { name: 'pve', secret: SENTINEL },
+        },
+      },
+    ]);
+  });
+
+  it('sends replace and list envelopes', async () => {
+    const { client, seen } = await start((s) =>
+      s.body.action === 'credentials.entry.list'
+        ? { status: 200, body: { result: { entries: [meta] } } }
+        : { status: 200, body: { result: meta } },
+    );
+    await client.replaceCredential(actor, 'abc', SENTINEL);
+    await expect(client.listCredentials(actor)).resolves.toEqual([meta]);
+    expect(seen.map((s) => s.body)).toEqual([
+      {
+        user: 'user-1',
+        role: 'admin',
+        action: 'credentials.entry.replace',
+        target: 'abc',
+        params: { secret: SENTINEL },
+      },
+      { user: 'user-1', role: 'admin', action: 'credentials.entry.list', target: 'all' },
+    ]);
+  });
+
+  it('requests a confirmation token before deleting and sends it with the action', async () => {
+    const { client, seen } = await start((s) =>
+      s.path === 'POST /confirmations'
+        ? { status: 200, body: { token: 'tok-1', expiresAt: 'x' } }
+        : { status: 200, body: { result: { deleted: true } } },
+    );
+    await expect(client.deleteCredential(actor, 'abc')).resolves.toBeUndefined();
+    expect(seen).toEqual([
+      {
+        path: 'POST /confirmations',
+        body: { user: 'user-1', role: 'admin', action: 'credentials.entry.delete', target: 'abc' },
+      },
+      {
+        path: 'POST /actions',
+        body: {
+          user: 'user-1',
+          role: 'admin',
+          action: 'credentials.entry.delete',
+          target: 'abc',
+          confirmationToken: 'tok-1',
+        },
+      },
+    ]);
+  });
+
+  it('maps executor errors to fixed text without echoing the executor message', async () => {
+    const { client } = await start(() => ({
+      status: 422,
+      body: { error: { code: 'invalid_params', message: `bad ${SENTINEL}` } },
+    }));
+    const error = await client
+      .createCredential(actor, { type: 'proxmox.token', name: 'pve', secret: SENTINEL })
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    const failure = error as ExecutorActionError;
+    expect([failure.status, failure.code]).toEqual([400, 'invalid_params']);
+    expect(failure.message).not.toContain(SENTINEL);
+    expect(JSON.stringify(failure)).not.toContain(SENTINEL);
+  });
+
+  it.each([
+    ['not_found', 404, 404],
+    ['upstream_timeout', 504, 504],
+    ['upstream_error', 502, 502],
+    ['confirmation_invalid', 403, 409],
+    ['made_up_code', 500, 502],
+  ])('maps executor code %s to HTTP %i -> %i', async (code, executorStatus, status) => {
+    const { client } = await start(() => ({
+      status: executorStatus,
+      body: { error: { code, message: 'x' } },
+    }));
+    await expect(client.listCredentials(actor)).rejects.toMatchObject({ status });
+  });
+
+  it('rejects malformed or unexpected replies as upstream_error', async () => {
+    const garbage = await start(() => ({ raw: 'not json' }));
+    await expect(garbage.client.listCredentials(actor)).rejects.toMatchObject({
+      code: 'upstream_error',
+      status: 502,
+    });
+    const wrongShape = await start(() => ({ status: 200, body: { result: { entries: [{}] } } }));
+    await expect(wrongShape.client.listCredentials(actor)).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+  });
+
+  it('reports an unreachable executor as upstream_unavailable', async () => {
+    const material = pki();
+    const client = new ExecutorClient(
+      writeFiles({
+        cert: material.client.certPem,
+        key: material.client.keyPem,
+        ca: material.ca.certPem,
+      }),
+    );
+    cleanup.push(() => client.onModuleDestroy());
+    await expect(client.listCredentials(actor)).rejects.toMatchObject({
+      code: 'upstream_unavailable',
+    });
+  });
+
+  it('refuses to send a request larger than 128 KiB', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: meta } }));
+    await expect(
+      client.createCredential(actor, {
+        type: 'kubeconfig',
+        name: 'k',
+        secret: 'a'.repeat(129 * 1024),
+      }),
+    ).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(seen).toEqual([]);
   });
 });

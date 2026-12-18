@@ -80,7 +80,10 @@ These rules apply to every feature and every plugin:
   kubeconfigs, API keys), encrypted at rest (AES-256-GCM per entry, key file
   created by `executor init`). Web UI and API never see them; secrets are
   write-only and managed through the `credentials.entry.*` actions
-  (ARCHITECTURE.md, "Credential store").
+  (ARCHITECTURE.md, "Credential store"). Admins manage them through
+  `/api/credentials` (list, create, replace, delete with explicit
+  `{confirm: true}`); responses contain metadata only and every change is
+  audited without the secret.
 - **Explicit actions only.** No generic "run any command" endpoint, neither in
   the API nor in the executor.
 - **Destructive actions need confirmation** (UI dialog). The executor re-checks
