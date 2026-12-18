@@ -63,7 +63,10 @@ These rules apply to every feature and every plugin:
 - **API to executor is mutual TLS only** (TLS 1.3, per-identity keys, deny list
   for revoked certificates, no shared static secrets).
 - **Credentials live only in the executor** (Proxmox tokens, Docker socket,
-  kubeconfigs, API keys), encrypted at rest. Web UI and API never see them.
+  kubeconfigs, API keys), encrypted at rest (AES-256-GCM per entry, key file
+  created by `executor init`). Web UI and API never see them; secrets are
+  write-only and managed through the `credentials.entry.*` actions
+  (ARCHITECTURE.md, "Credential store").
 - **Explicit actions only.** No generic "run any command" endpoint, neither in
   the API nor in the executor.
 - **Destructive actions need confirmation** (UI dialog). The executor re-checks
