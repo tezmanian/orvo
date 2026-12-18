@@ -15,3 +15,6 @@ strictDepBuilds: true
 allowBuilds:
   # Only a postinstall check for its native binary; prebuilt optional deps work without it.
   '@swc/core': false
+  # drizzle-kit pulls esbuild, whose postinstall only verifies the binary; the prebuilt
+  # binary comes via optional dependencies, so the script is not needed (devDependency only).
+  esbuild: false
