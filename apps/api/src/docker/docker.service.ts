@@ -9,6 +9,8 @@ import {
   type DestructiveContainerAction,
   ExecutorActionError,
   ExecutorClient,
+  type LogFrame,
+  type LogStreamOptions,
 } from '../executor/executor.client.js';
 import { type AuthenticatedUser } from '../auth/request.js';
 
@@ -73,6 +75,19 @@ export class DockerService {
     token: string,
   ): Promise<DockerContainerActionResult> {
     return guard(() => this.executor.restartContainer(actor, host, id, token));
+  }
+  /**
+   * Opens a container log stream. Errors before the first byte become
+   * `HttpException`s with fixed text; later errors surface from the generator
+   * as `ExecutorActionError`. Log lines are never logged here.
+   */
+  streamLogs(
+    actor: AuthenticatedUser,
+    host: string,
+    options: LogStreamOptions,
+    signal: AbortSignal,
+  ): Promise<AsyncGenerator<LogFrame, void>> {
+    return guard(() => this.executor.streamContainerLogs(actor, host, options, signal));
   }
 }
 
