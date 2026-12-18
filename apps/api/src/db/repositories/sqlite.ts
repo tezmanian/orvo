@@ -15,7 +15,7 @@ import {
 } from 'drizzle-orm';
 import { z } from 'zod';
 import { type DatabaseHandle, type OrmDatabase } from '../database.js';
-import { auditLog, jobs, sessions, users } from '../schema.sqlite.js';
+import { auditLog, jobs, plugins, sessions, users } from '../schema.sqlite.js';
 import {
   type AuditEntry,
   type AuditLogRepository,
@@ -29,6 +29,10 @@ import {
   type NewJob,
   type NewSession,
   type NewUser,
+  type PluginRecord,
+  type PluginRepository,
+  type PluginState,
+  type PluginUpsert,
   type Session,
   type SessionRepository,
   type User,
@@ -442,5 +446,116 @@ export class SqliteJobQueue implements JobQueue {
   async get(id: string): Promise<Job | undefined> {
     const row = this.orm.select().from(jobs).where(eq(jobs.id, id)).get();
     return row && toJob(row);
+  }
+}
+
+const stringArray = z.array(z.string());
+
+function toPlugin(row: typeof plugins.$inferSelect): PluginRecord {
+  return {
+    id: row.id,
+    pluginId: row.pluginId,
+    name: row.name,
+    version: row.version,
+    state: row.state as PluginState,
+    manifest: parseJson(row.manifest),
+    manifestHash: row.manifestHash,
+    requestedPermissions: stringArray.parse(JSON.parse(row.requestedPermissions)),
+    approvedPermissions:
+      row.approvedPermissions === null
+        ? null
+        : stringArray.parse(JSON.parse(row.approvedPermissions)),
+    errors: stringArray.parse(JSON.parse(row.errors)),
+    path: row.path,
+    missing: row.missing !== 0,
+    note: row.note,
+    discoveredAt: new Date(row.discoveredAt),
+    updatedAt: new Date(row.updatedAt),
+  };
+}
+
+export class SqlitePluginRepository implements PluginRepository {
+  private readonly orm: OrmDatabase;
+
+  constructor(handle: DatabaseHandle) {
+    this.orm = handle.orm;
+  }
+
+  async upsert(plugin: PluginUpsert, now = new Date()): Promise<PluginRecord> {
+    const values = {
+      pluginId: plugin.pluginId,
+      name: plugin.name,
+      version: plugin.version,
+      state: plugin.state,
+      manifest: plugin.manifest === null ? null : JSON.stringify(plugin.manifest),
+      manifestHash: plugin.manifestHash,
+      requestedPermissions: JSON.stringify(plugin.requestedPermissions),
+      approvedPermissions:
+        plugin.approvedPermissions === null ? null : JSON.stringify(plugin.approvedPermissions),
+      errors: JSON.stringify(plugin.errors),
+      path: plugin.path,
+      missing: plugin.missing ? 1 : 0,
+      note: plugin.note,
+      updatedAt: now.getTime(),
+    };
+    const row = this.orm
+      .insert(plugins)
+      .values({ id: plugin.id, discoveredAt: now.getTime(), ...values })
+      .onConflictDoUpdate({ target: plugins.id, set: values })
+      .returning()
+      .get();
+    return toPlugin(row);
+  }
+
+  async findById(id: string): Promise<PluginRecord | undefined> {
+    const row = this.orm.select().from(plugins).where(eq(plugins.id, id)).get();
+    return row && toPlugin(row);
+  }
+
+  async list(): Promise<PluginRecord[]> {
+    return this.orm.select().from(plugins).orderBy(asc(plugins.id)).all().map(toPlugin);
+  }
+
+  async setState(
+    id: string,
+    from: readonly PluginState[],
+    to: PluginState,
+    note: string | null,
+    now = new Date(),
+  ): Promise<PluginRecord | undefined> {
+    const row = this.orm
+      .update(plugins)
+      .set({ state: to, note, updatedAt: now.getTime() })
+      .where(and(eq(plugins.id, id), inArray(plugins.state, [...from])))
+      .returning()
+      .get();
+    return row && toPlugin(row);
+  }
+
+  async setApproval(
+    id: string,
+    from: readonly PluginState[],
+    to: PluginState,
+    approvedPermissions: string[] | null,
+    note: string | null,
+    now = new Date(),
+  ): Promise<PluginRecord | undefined> {
+    const row = this.orm
+      .update(plugins)
+      .set({
+        state: to,
+        approvedPermissions:
+          approvedPermissions === null ? null : JSON.stringify(approvedPermissions),
+        note,
+        updatedAt: now.getTime(),
+      })
+      .where(and(eq(plugins.id, id), inArray(plugins.state, [...from])))
+      .returning()
+      .get();
+    return row && toPlugin(row);
+  }
+
+  async reset(): Promise<void> {
+    this.orm.delete(plugins).run();
   }
 }
