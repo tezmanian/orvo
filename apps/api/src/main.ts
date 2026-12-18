@@ -11,7 +11,7 @@ async function bootstrap(): Promise<void> {
   });
   ensureDataDir(config.dataDir);
 
-  const app = await NestFactory.create(AppModule.forRoot(config));
+  const app = await NestFactory.create(AppModule.forRoot(config), { abortOnError: false });
   app.setGlobalPrefix('api');
   app.enableShutdownHooks();
 
@@ -20,4 +20,8 @@ async function bootstrap(): Promise<void> {
   await app.listen(config.port, config.host);
 }
 
-void bootstrap();
+bootstrap().catch((error: unknown) => {
+  // Startup errors (e.g. missing executor certificates) get a readable message.
+  console.error(error instanceof Error ? error.message : error);
+  process.exit(1);
+});

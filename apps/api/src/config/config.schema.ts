@@ -1,33 +1,55 @@
 import { z } from 'zod';
 
-const EXECUTOR_DEFAULT_URL = 'http://127.0.0.1:4100';
+const EXECUTOR_DEFAULT_URL = 'https://127.0.0.1:4100';
 
-const httpUrl = (name: string, originOnly: boolean) =>
-  z.string().refine(
-    (value) => {
-      try {
-        const url = new URL(value);
-        if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-        if (originOnly) {
-          return (
-            (url.pathname === '/' || url.pathname === '') &&
-            url.search === '' &&
-            url.hash === '' &&
-            url.username === '' &&
-            url.password === ''
-          );
-        }
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    {
-      message: originOnly
-        ? `${name} must be an http(s) origin without path, e.g. http://127.0.0.1:3000`
-        : `${name} must be a valid http(s) URL, e.g. ${EXECUTOR_DEFAULT_URL}`,
-    },
-  );
+const isOrigin = (url: URL): boolean =>
+  (url.pathname === '/' || url.pathname === '') &&
+  url.search === '' &&
+  url.hash === '' &&
+  url.username === '' &&
+  url.password === '';
+
+const parseUrl = (value: string): URL | undefined => {
+  try {
+    return new URL(value);
+  } catch {
+    return undefined;
+  }
+};
+
+const webOrigin = z.string().refine(
+  (value) => {
+    const url = parseUrl(value);
+    return (
+      url !== undefined && (url.protocol === 'http:' || url.protocol === 'https:') && isOrigin(url)
+    );
+  },
+  { message: 'ORVO_WEB_ORIGIN must be an http(s) origin without path, e.g. http://127.0.0.1:3000' },
+);
+
+/**
+ * The executor serves mutual TLS only (ADR 0002), so plain http:// is
+ * rejected. Only the origin is accepted: the client needs nothing else.
+ */
+const executorUrl = z.string().superRefine((value, ctx) => {
+  const url = parseUrl(value);
+  if (url === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `ORVO_EXECUTOR_URL must be a valid https URL, e.g. ${EXECUTOR_DEFAULT_URL}`,
+    });
+  } else if (url.protocol === 'http:') {
+    ctx.addIssue({
+      code: 'custom',
+      message: `ORVO_EXECUTOR_URL must use https:// - the executor only serves mutual TLS, plain http:// is not supported (e.g. ${EXECUTOR_DEFAULT_URL})`,
+    });
+  } else if (url.protocol !== 'https:' || !isOrigin(url)) {
+    ctx.addIssue({
+      code: 'custom',
+      message: `ORVO_EXECUTOR_URL must be an https origin without path or credentials, e.g. ${EXECUTOR_DEFAULT_URL}`,
+    });
+  }
+});
 
 /**
  * DATABASE_URL is deliberately never echoed in messages: later PostgreSQL URLs
@@ -59,8 +81,11 @@ export const envSchema = z.object({
     .default(4000),
   ORVO_DATA_DIR: z.string().min(1, 'ORVO_DATA_DIR must not be empty').default('./data'),
   DATABASE_URL: databaseUrl.optional(),
-  ORVO_WEB_ORIGIN: httpUrl('ORVO_WEB_ORIGIN', true).default('http://127.0.0.1:3000'),
-  ORVO_EXECUTOR_URL: httpUrl('ORVO_EXECUTOR_URL', false).default(EXECUTOR_DEFAULT_URL),
+  ORVO_WEB_ORIGIN: webOrigin.default('http://127.0.0.1:3000'),
+  ORVO_EXECUTOR_URL: executorUrl.default(EXECUTOR_DEFAULT_URL),
+  ORVO_EXECUTOR_CLIENT_CERT: z.string().min(1).optional(),
+  ORVO_EXECUTOR_CLIENT_KEY: z.string().min(1).optional(),
+  ORVO_EXECUTOR_CA_CERT: z.string().min(1).optional(),
 });
 
 export type RawEnv = z.infer<typeof envSchema>;

@@ -60,6 +60,8 @@ These rules apply to every feature and every plugin:
   is via VPN.
 - **Authentication is mandatory**, with a second factor (TOTP or passkey) for
   the admin. No anonymous read access.
+- **API to executor is mutual TLS only** (TLS 1.3, per-identity keys, deny list
+  for revoked certificates, no shared static secrets).
 - **Credentials live only in the executor** (Proxmox tokens, Docker socket,
   kubeconfigs, API keys), encrypted at rest. Web UI and API never see them.
 - **Explicit actions only.** No generic "run any command" endpoint, neither in

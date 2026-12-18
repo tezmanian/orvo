@@ -12,7 +12,9 @@
 package server
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"time"
 )
@@ -26,18 +28,23 @@ type healthResponse struct {
 	Version string `json:"version"`
 }
 
-// New returns the executor's HTTP handler.
-func New() http.Handler {
+// New returns the executor's HTTP handler. Every request must carry a verified
+// client certificate that is not revoked; the client identity is available to
+// handlers through identity.FromContext.
+func New(revoker Revoker, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handleHealth)
-	return mux
+	return identityMiddleware(revoker, logger, mux)
 }
 
-// NewHTTPServer wraps the handler with conservative timeouts.
-func NewHTTPServer(addr string) *http.Server {
+// NewHTTPServer wraps the handler with conservative timeouts. Start it with
+// ListenAndServeTLS("", ""); tlsConfig carries the certificates. There is no
+// plain-HTTP mode.
+func NewHTTPServer(addr string, handler http.Handler, tlsConfig *tls.Config) *http.Server {
 	return &http.Server{
 		Addr:              addr,
-		Handler:           New(),
+		Handler:           handler,
+		TLSConfig:         tlsConfig,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       60 * time.Second,

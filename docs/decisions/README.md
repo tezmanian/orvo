@@ -15,3 +15,4 @@ Consequences.
 | 0005 | [Database: SQLite first, PostgreSQL later](0005-database.md)                               | Accepted |
 | 0006 | [Plugin forms: credentialRef instead of secret fields](0006-plugin-forms-credentialref.md) | Accepted |
 | 0007 | [Local development and configuration](0007-local-development-and-configuration.md)         | Accepted |
+| 0008 | [Executor serves mutual TLS only](0008-executor-mtls-only.md)                              | Accepted |
