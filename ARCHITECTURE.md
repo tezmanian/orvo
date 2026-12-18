@@ -103,11 +103,20 @@ from the secret key, so it is session-bound and can be re-delivered by `GET /aut
 `BootstrapService` (one-time setup token, hash kept in memory, expires, logged once),
 `InMemoryLoginThrottle` (5 free failures, then 1 s doubling up to 15 min, per user and per
 client IP; the IP is taken from the socket only, so behind a reverse proxy all clients share
-one IP), `AuthAudit` (the single place writing audit entries; `AuditService` replaces it
-in the audit ticket).
+one IP).
 
-**Audit**: setup, login (success/failure/rate limit), logout and TOTP enrolment write
-`audit_log` entries without passwords, codes or tokens (attempted usernames are not stored).
+**Audit** (`apps/api/src/audit`, ADR 0012): `AuditService.record({ actor, action, target, result, details })`
+is the only writer of `audit_log`; `details` always pass through `redactSecrets` (values of
+secret-like keys become `[REDACTED]`). A global `AuditInterceptor` audits every POST/PUT/PATCH/DELETE
+handler by default (success, or failure with the HTTP status; body key names only, never values);
+`@SkipAudit('reason')` opts out, `@Audit({ action, targetType })` tunes the entry. Guard denials
+(401/403) are written by `AuditDenialFilter` as `access.denied`. Writes fail open (logged loudly,
+counted in `AuditService.writeFailures`). The auth endpoints skip the default entry because
+`AuthService` writes its own: setup, login (success/failure/rate limit), logout and TOTP enrolment,
+without passwords, codes or tokens (attempted usernames are not stored). `GET /api/audit` (admin
+only) reads the log with `limit`/`offset`, `actor`, `action` (exact or `prefix.*`), `from` and `to`.
+`AuditRetentionService` deletes entries older than `ORVO_AUDIT_RETENTION_DAYS` (default 365) at
+startup and then daily, in batches, and records `audit.retention.cleanup`.
 
 ## Configuration
 
@@ -120,7 +129,7 @@ SQLite only), `ORVO_WEB_ORIGIN` (http://127.0.0.1:3000), `ORVO_EXECUTOR_URL`
 (https://127.0.0.1:4100, https only; `http://` is rejected),
 `ORVO_COOKIE_SECURE` (true; `false` only for local plain-http development),
 `ORVO_SESSION_IDLE_MINUTES` (30), `ORVO_SESSION_MAX_HOURS` (12),
-`ORVO_SETUP_TOKEN_MINUTES` (60), `ORVO_EXECUTOR_CLIENT_CERT`, `ORVO_EXECUTOR_CLIENT_KEY` and
+`ORVO_SETUP_TOKEN_MINUTES` (60), `ORVO_AUDIT_RETENTION_DAYS` (365), `ORVO_EXECUTOR_CLIENT_CERT`, `ORVO_EXECUTOR_CLIENT_KEY` and
 `ORVO_EXECUTOR_CA_CERT` (default `<ORVO_DATA_DIR>/executor-client/{api-client.crt,api-client.key,ca.crt}`). Relative paths resolve against the
 repository root. The data directory is created with mode 0700; an existing,
 more open directory only triggers a warning. Error messages never contain the

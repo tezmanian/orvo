@@ -50,3 +50,12 @@ requirements below.
   printed once to the log, is single-use and expires. Log access is therefore
   trusted until the admin exists.
 - Rate limiting is in memory: it is per instance and reset by a restart.
+
+## Nachtrag 2026-12-18 (Aufgabe API: audit log for all state-changing actions)
+
+Punkt 4 ist umgesetzt: `AuditService` ersetzt den Auth-Helper `AuthAudit`
+(siehe [0012](0012-audit.md)). Der Auth-Service schreibt seine eigenen,
+feingranularen Einträge weiterhin selbst; die Auth-Endpunkte sind dafür mit
+`@SkipAudit` mit Begründung vom Standard-Audit ausgenommen. Anders als beim
+Interceptor (fail open) bleibt es dort dabei, dass ein fehlgeschlagener
+Audit-Eintrag die Auth-Operation fehlschlagen lässt.
