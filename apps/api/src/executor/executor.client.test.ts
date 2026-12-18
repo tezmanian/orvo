@@ -252,6 +252,14 @@ describe('ExecutorClient', () => {
             'replaceCredential',
             'deleteCredential',
             'listCredentials',
+            'listHosts',
+            'hostInfo',
+            'listContainers',
+            'inspectContainer',
+            'requestConfirmation',
+            'startContainer',
+            'stopContainer',
+            'restartContainer',
           ].includes(m),
       ),
     ).toEqual([]);
@@ -456,5 +464,249 @@ describe('ExecutorClient credential actions', () => {
       }),
     ).rejects.toMatchObject({ code: 'invalid_params' });
     expect(seen).toEqual([]);
+  });
+});
+
+describe('ExecutorClient docker actions', () => {
+  const actor = { id: 'user-2', role: 'operator' };
+  const TOKEN = 'TOKEN-confirm-77aa';
+
+  interface Seen {
+    path: string;
+    body: Record<string, unknown>;
+  }
+
+  async function start(
+    reply: (seen: Seen) => { status: number; body: unknown } | { raw: string },
+  ): Promise<{ client: ExecutorClient; seen: Seen[] }> {
+    const material = pki();
+    const seen: Seen[] = [];
+    const server: Server = createServer(
+      {
+        key: material.server.keyPem,
+        cert: material.server.certPem,
+        ca: material.ca.certPem,
+        requestCert: true,
+        rejectUnauthorized: true,
+        minVersion: 'TLSv1.3',
+      },
+      (req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const entry = {
+            path: `${req.method} ${req.url}`,
+            body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+          };
+          seen.push(entry);
+          const out = reply(entry);
+          res.setHeader('Content-Type', 'application/json');
+          if ('raw' in out) {
+            res.end(out.raw);
+          } else {
+            res.statusCode = out.status;
+            res.end(JSON.stringify(out.body));
+          }
+        });
+      },
+    );
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    cleanup.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const config = {
+      ...writeFiles({
+        cert: material.client.certPem,
+        key: material.client.keyPem,
+        ca: material.ca.certPem,
+      }),
+      executorUrl: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    };
+    const client = new ExecutorClient(config);
+    cleanup.push(() => client.onModuleDestroy());
+    return { client, seen };
+  }
+
+  const summary = {
+    id: 'aaa111',
+    name: 'web',
+    image: 'nginx:1.27',
+    state: 'running',
+    status: 'Up 2 hours',
+    created: '2026-01-01T00:00:00Z',
+    ports: null,
+    labels: null,
+  };
+  const detail = {
+    id: 'aaa111',
+    name: 'web',
+    image: 'nginx:1.27',
+    created: '2026-01-01T00:00:00Z',
+    state: { status: 'running', running: true, paused: false, restarting: false, exitCode: 0 },
+    restartPolicy: { name: 'no', maximumRetryCount: 0 },
+    ports: [],
+    mounts: [],
+    networks: [],
+    labels: {},
+  };
+  const verbResult = { id: 'aaa111', action: 'start', state: 'running' };
+
+  it('lists hosts with the fixed placeholder target', async () => {
+    const { client, seen } = await start(() => ({
+      status: 200,
+      body: { result: { hosts: [{ name: 'local' }, { name: 'nas' }] } },
+    }));
+    await expect(client.listHosts(actor)).resolves.toEqual([{ name: 'local' }, { name: 'nas' }]);
+    expect(seen).toEqual([
+      {
+        path: 'POST /actions',
+        body: { user: 'user-2', role: 'operator', action: 'docker.host.list', target: '_hosts' },
+      },
+    ]);
+  });
+
+  it('sends host info, list and inspect envelopes and validates the results', async () => {
+    const info = {
+      name: 'local',
+      serverVersion: '27',
+      apiVersion: '1.46',
+      os: 'Debian',
+      osType: 'linux',
+      architecture: 'x86_64',
+      kernelVersion: '6.1',
+      cpus: 4,
+      memoryBytes: 1024,
+      containers: { total: 1, running: 1, paused: 0, stopped: 0 },
+      images: 3,
+    };
+    const replies = [info, { containers: [summary] }, detail];
+    const { client, seen } = await start(() => ({
+      status: 200,
+      body: { result: replies.shift() },
+    }));
+    await expect(client.hostInfo(actor, 'local')).resolves.toEqual(info);
+    const list = await client.listContainers(actor, 'local', true);
+    expect(list.containers).toEqual([{ ...summary, ports: [], labels: {} }]);
+    await expect(client.inspectContainer(actor, 'local', 'aaa111')).resolves.toEqual(detail);
+    expect(seen.map((s) => s.body)).toEqual([
+      { user: 'user-2', role: 'operator', action: 'docker.host.info', target: 'local' },
+      {
+        user: 'user-2',
+        role: 'operator',
+        action: 'docker.container.list',
+        target: 'local',
+        params: { all: true },
+      },
+      {
+        user: 'user-2',
+        role: 'operator',
+        action: 'docker.container.inspect',
+        target: 'local',
+        params: { id: 'aaa111' },
+      },
+    ]);
+  });
+
+  it('sends start without and stop/restart with a confirmation token', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: verbResult } }));
+    await client.startContainer(actor, 'local', 'aaa111');
+    await client.stopContainer(actor, 'local', 'aaa111', TOKEN);
+    await client.restartContainer(actor, 'local', 'aaa111', TOKEN);
+    expect(seen.map((s) => s.body)).toEqual([
+      {
+        user: 'user-2',
+        role: 'operator',
+        action: 'docker.container.start',
+        target: 'local',
+        params: { id: 'aaa111' },
+      },
+      {
+        user: 'user-2',
+        role: 'operator',
+        action: 'docker.container.stop',
+        target: 'local',
+        params: { id: 'aaa111' },
+        confirmationToken: TOKEN,
+      },
+      {
+        user: 'user-2',
+        role: 'operator',
+        action: 'docker.container.restart',
+        target: 'local',
+        params: { id: 'aaa111' },
+        confirmationToken: TOKEN,
+      },
+    ]);
+  });
+
+  it('requests a confirmation for the action and the host', async () => {
+    const { client, seen } = await start(() => ({
+      status: 200,
+      body: { token: TOKEN, expiresAt: '2026-01-01T00:01:00Z' },
+    }));
+    await expect(client.requestConfirmation(actor, 'stop', 'local')).resolves.toEqual({
+      token: TOKEN,
+      expiresAt: '2026-01-01T00:01:00Z',
+    });
+    expect(seen).toEqual([
+      {
+        path: 'POST /confirmations',
+        body: { user: 'user-2', role: 'operator', action: 'docker.container.stop', target: 'local' },
+      },
+    ]);
+  });
+
+  it('rejects results that do not match the schema', async () => {
+    const { client } = await start(() => ({ status: 200, body: { result: { containers: 'x' } } }));
+    await expect(client.listContainers(actor, 'local', false)).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+    await expect(client.startContainer(actor, 'local', 'aaa111')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+  });
+
+  it.each([
+    ['forbidden', 403, 403],
+    ['not_found', 404, 404],
+    ['confirmation_required', 409, 409],
+    ['invalid_params', 400, 400],
+    ['upstream_unavailable', 502, 502],
+    ['upstream_timeout', 504, 504],
+  ])('maps executor code %s to API status %i', async (code, executorStatus, status) => {
+    const { client } = await start(() => ({
+      status: executorStatus,
+      body: { error: { code, message: `leak ${TOKEN}` } },
+    }));
+    const error = await client
+      .stopContainer(actor, 'local', 'aaa111', TOKEN)
+      .catch((e: unknown) => e);
+    expect(error).toMatchObject({ status, code });
+    expect(JSON.stringify(error)).not.toContain(TOKEN);
+    expect((error as Error).message).not.toContain(TOKEN);
+  });
+
+  it('accepts container lists above 64 KiB but not above 2 MiB', async () => {
+    const big = (n: number) => ({
+      status: 200,
+      body: { result: { containers: [{ ...summary, labels: { pad: 'x'.repeat(n) } }] } },
+    });
+    const ok = await start(() => big(200 * 1024));
+    await expect(ok.client.listContainers(actor, 'local', true)).resolves.toBeDefined();
+    const tooBig = await start(() => big(2 * 1024 * 1024 + 10));
+    await expect(tooBig.client.listContainers(actor, 'local', true)).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+  });
+
+  it('keeps the 64 KiB limit for non-list docker actions', async () => {
+    const { client } = await start(() => ({
+      status: 200,
+      body: { result: { ...detail, labels: { pad: 'x'.repeat(100 * 1024) } } },
+    }));
+    await expect(client.inspectContainer(actor, 'local', 'aaa111')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
   });
 });
