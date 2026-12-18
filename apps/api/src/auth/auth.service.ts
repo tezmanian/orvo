@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { ConflictException, Inject, Injectable } from '@nestjs/common';
 import { USER_REPOSITORY, type UserRepository } from '../db/repositories/types.js';
-import { AuthAudit } from './audit.js';
+import { AuditService } from '../audit/audit.service.js';
 import { BootstrapService } from './bootstrap.service.js';
 import { CLOCK, type Clock } from './clock.js';
 import { CsrfService } from './csrf.js';
@@ -52,7 +52,7 @@ export class AuthService {
     private readonly sessions: SessionService,
     private readonly csrf: CsrfService,
     private readonly bootstrap: BootstrapService,
-    private readonly audit: AuthAudit,
+    private readonly audit: AuditService,
   ) {}
 
   async setup(
@@ -69,7 +69,7 @@ export class AuthService {
       this.throttle.recordFailure(ipKey);
       await this.audit.record({
         action: 'auth.setup',
-        outcome: 'failure',
+        result: 'failure',
         details: { reason: 'invalid_token', ip: ctx.ip },
       });
       throw invalidSetupToken();
@@ -86,10 +86,9 @@ export class AuthService {
     this.throttle.recordSuccess(ipKey);
     await this.audit.record({
       action: 'auth.setup',
-      outcome: 'success',
-      actorUserId: user.id,
-      targetType: 'user',
-      targetId: user.id,
+      result: 'success',
+      actor: user.id,
+      target: { type: 'user', id: user.id },
       details: { role: 'admin', ip: ctx.ip },
     });
     return { id: user.id, username: user.username, role: user.role };
@@ -113,8 +112,8 @@ export class AuthService {
       // The attempted username is not logged: it may be a mistyped password.
       await this.audit.record({
         action: 'auth.login',
-        outcome: 'failure',
-        actorUserId: user?.id ?? null,
+        result: 'failure',
+        actor: user?.id ?? null,
         details: { reason: 'invalid_credentials', ip: ctx.ip },
       });
       throw invalidCredentials();
@@ -138,8 +137,8 @@ export class AuthService {
         this.throttle.recordFailure(keys);
         await this.audit.record({
           action: 'auth.login',
-          outcome: 'failure',
-          actorUserId: user.id,
+          result: 'failure',
+          actor: user.id,
           details: { reason: 'invalid_totp', ip: ctx.ip },
         });
         throw invalidCredentials();
@@ -155,11 +154,10 @@ export class AuthService {
     const created = await this.sessions.create(user.id, ctx);
     await this.audit.record({
       action: 'auth.login',
-      outcome: 'success',
-      actorUserId: user.id,
-      targetType: 'session',
-      targetId: created.session.id,
-      details: { ip: ctx.ip, totp: user.totpEnabled },
+      result: 'success',
+      actor: user.id,
+      target: { type: 'session', id: created.session.id },
+      details: { ip: ctx.ip, secondFactor: user.totpEnabled },
     });
     return {
       sessionToken: created.token,
@@ -172,10 +170,9 @@ export class AuthService {
     await this.sessions.destroy(user.sessionId);
     await this.audit.record({
       action: 'auth.logout',
-      outcome: 'success',
-      actorUserId: user.id,
-      targetType: 'session',
-      targetId: user.sessionId,
+      result: 'success',
+      actor: user.id,
+      target: { type: 'session', id: user.sessionId },
       details: { ip: ctx.ip },
     });
   }
@@ -206,10 +203,9 @@ export class AuthService {
     }
     await this.audit.record({
       action: 'auth.totp.enroll',
-      outcome: 'success',
-      actorUserId: user.id,
-      targetType: 'user',
-      targetId: user.id,
+      result: 'success',
+      actor: user.id,
+      target: { type: 'user', id: user.id },
       details: { ip: ctx.ip },
     });
     return { secret: created.secret, otpauthUri: created.uri };
@@ -233,8 +229,8 @@ export class AuthService {
       this.throttle.recordFailure(keys);
       await this.audit.record({
         action: 'auth.totp.verify',
-        outcome: 'failure',
-        actorUserId: user.id,
+        result: 'failure',
+        actor: user.id,
         details: { reason: 'invalid_code', ip: ctx.ip },
       });
       throw invalidCredentials();
@@ -242,10 +238,9 @@ export class AuthService {
     this.throttle.recordSuccess([keys[0]!]);
     await this.audit.record({
       action: 'auth.totp.verify',
-      outcome: 'success',
-      actorUserId: user.id,
-      targetType: 'user',
-      targetId: user.id,
+      result: 'success',
+      actor: user.id,
+      target: { type: 'user', id: user.id },
       details: { ip: ctx.ip, step: totpStep(now.getTime()) },
     });
   }
@@ -275,8 +270,8 @@ export class AuthService {
     if (wait > 0) {
       await this.audit.record({
         action,
-        outcome: 'failure',
-        actorUserId,
+        result: 'failure',
+        actor: actorUserId,
         details: { reason: 'rate_limited', retryAfterSeconds: wait, ip: ctx.ip },
       });
       throw new RateLimitedException(wait);

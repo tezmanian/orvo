@@ -216,11 +216,7 @@ describe('AuditLogRepository', () => {
     });
 
     it('filters by actor, action, prefix and time range', async () => {
-      expect(ids(await repos.audit.query({ ...q, actorUserId: 'u1' }))).toEqual([
-        'a5',
-        'a3',
-        'a1',
-      ]);
+      expect(ids(await repos.audit.query({ ...q, actorUserId: 'u1' }))).toEqual(['a5', 'a3', 'a1']);
       expect(ids(await repos.audit.query({ ...q, action: 'auth.login' }))).toEqual(['a4', 'a1']);
       // A prefix is literal: `_` is not a wildcard and `auth.` does not match `auth_x.y`.
       expect(ids(await repos.audit.query({ ...q, actionPrefix: 'auth.' }))).toEqual([
