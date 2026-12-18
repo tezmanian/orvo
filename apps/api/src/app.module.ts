@@ -3,6 +3,7 @@ import { type AppConfig } from './config/config.js';
 import { ConfigModule } from './config/config.module.js';
 import { ExecutorModule } from './executor/executor.module.js';
 import { DbModule } from './db/db.module.js';
+import { AuthModule } from './auth/auth.module.js';
 import { HealthController } from './health/health.controller.js';
 
 @Module({})
@@ -10,7 +11,7 @@ export class AppModule {
   static forRoot(config: AppConfig): DynamicModule {
     return {
       module: AppModule,
-      imports: [ConfigModule.forRoot(config), DbModule, ExecutorModule],
+      imports: [ConfigModule.forRoot(config), DbModule, AuthModule, ExecutorModule],
       controllers: [HealthController],
     };
   }
