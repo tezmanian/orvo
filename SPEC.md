@@ -45,7 +45,7 @@ This file describes _what_ Orvo does. _How_ it is built is in
 
 | Plugin     | First scope                                                                |
 | ---------- | -------------------------------------------------------------------------- |
-| Docker     | Hosts, containers, start/stop/restart, logs, (later) compose stacks        |
+| Docker     | Hosts, containers (read-only first), start/stop/restart, logs, compose     |
 | Proxmox VE | Nodes, VMs, LXC, power actions, (later) create from template, snapshots    |
 | Tailscale  | Devices, auth keys, "join tailnet" action for LXC and Docker workloads     |
 | UniFi      | Sites, devices, clients, device restart                                    |
