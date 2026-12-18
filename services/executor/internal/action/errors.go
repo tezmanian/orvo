@@ -17,7 +17,7 @@ const (
 	CodeForbidden            Code = "forbidden"
 	CodeConfirmationRequired Code = "confirmation_required"
 	CodeConfirmationInvalid  Code = "confirmation_invalid"
-	CodeUpstreamUnavailable Code = "upstream_unavailable"
+	CodeUpstreamUnavailable  Code = "upstream_unavailable"
 	CodeUpstreamTimeout      Code = "upstream_timeout"
 	CodeUpstreamError        Code = "upstream_error"
 	CodeInternal             Code = "internal_error"
