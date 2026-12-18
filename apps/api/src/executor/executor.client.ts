@@ -188,7 +188,7 @@ const DOCKER_HOST_LIST_TARGET = '_hosts';
 /** Fixed text and HTTP status per executor error code. The executor's own message is never used. */
 const ACTION_ERRORS: Record<string, { status: number; message: string }> = {
   invalid_request: { status: 400, message: 'The executor rejected the request' },
-  invalid_params: { status: 400, message: 'The executor rejected the credential parameters' },
+  invalid_params: { status: 400, message: 'Invalid parameters' },
   unknown_action: { status: 502, message: 'The executor does not support this action' },
   not_found: { status: 404, message: 'Credential not found' },
   forbidden: { status: 403, message: 'The executor denied the action' },
