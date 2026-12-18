@@ -70,6 +70,10 @@ These rules apply to every feature and every plugin:
   CSRF token and the web origin. Failed logins are rate limited per user and per
   IP with exponential backoff (HTTP 429). Roles: `viewer` < `operator` <
   `admin`; every endpoint is closed by default.
+  Web UI: `/setup` (setup token, admin account, TOTP enrolment with a
+  client-side QR code) and `/login` (password + code) are the only public
+  pages; everything else redirects to `/login`. Redirect targets (`?next=`)
+  are limited to same-origin paths. The CSRF token lives in memory only.
 - **API to executor is mutual TLS only** (TLS 1.3, per-identity keys, deny list
   for revoked certificates, no shared static secrets).
 - **Credentials live only in the executor** (Proxmox tokens, Docker socket,

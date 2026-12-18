@@ -44,6 +44,11 @@ ticket. The API applies pending database migrations (`apps/api/drizzle`) on star
 
 ## First login (admin account)
 
+In the web UI open `http://127.0.0.1:3000/setup`, enter the setup token from the
+API log, choose a username and a password (at least 12 characters) and scan the
+QR code with an authenticator app. Afterwards `/login` takes username, password
+and the 6-digit code. The same steps by hand:
+
 On the first start, while no user exists, the API prints a one-time setup token
 to its log (valid 60 minutes, `ORVO_SETUP_TOKEN_MINUTES`; after expiry restart
 the API to get a new one). Create the admin with it, then log in and enrol
@@ -58,7 +63,13 @@ The endpoint is disabled as soon as a user exists. After `POST /api/auth/login`
 only the enrolment endpoints work until `POST /api/auth/totp/enroll` (shows the
 secret and otpauth URI once) and `POST /api/auth/totp/verify` succeeded. For
 local development over plain http set `ORVO_COOKIE_SECURE=false` (the default
-`true` marks the session cookie `Secure`). Details: ADR 0010.
+`true` marks the session cookie `Secure`; over plain http (e.g. LAN without TLS)
+login does not work with `true`). Details: ADR 0010.
+
+The web UI proxies `/api/*` to the API (`ORVO_API_URL`, server side only,
+default `http://127.0.0.1:4000`), so the browser uses a single origin.
+`ORVO_WEB_ORIGIN` of the API must equal the origin shown in the browser’s address
+bar, otherwise state-changing requests fail with 403.
 
 ## First run (executor PKI)
 
