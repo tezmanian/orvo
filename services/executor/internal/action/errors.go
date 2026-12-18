@@ -16,8 +16,18 @@ const (
 	CodeForbidden            Code = "forbidden"
 	CodeConfirmationRequired Code = "confirmation_required"
 	CodeConfirmationInvalid  Code = "confirmation_invalid"
+	CodeNotFound             Code = "not_found"
+	CodeUpstreamUnavailable  Code = "upstream_unavailable"
+	CodeUpstreamTimeout      Code = "upstream_timeout"
+	CodeUpstreamError        Code = "upstream_error"
 	CodeInternal             Code = "internal_error"
 )
+
+// IsUpstreamFailure reports whether the code means that an integration
+// (not the caller) failed. Such failures are logged as errors, not denials.
+func IsUpstreamFailure(c Code) bool {
+	return c == CodeUpstreamUnavailable || c == CodeUpstreamTimeout || c == CodeUpstreamError
+}
 
 // Error is a typed error. Message is safe to show to the caller; Reason is
 // internal (log only).
@@ -53,6 +63,12 @@ func HTTPStatus(err error) int {
 		return http.StatusForbidden
 	case CodeConfirmationRequired:
 		return http.StatusConflict
+	case CodeNotFound:
+		return http.StatusNotFound
+	case CodeUpstreamUnavailable, CodeUpstreamError:
+		return http.StatusBadGateway
+	case CodeUpstreamTimeout:
+		return http.StatusGatewayTimeout
 	}
 	return http.StatusInternalServerError
 }
