@@ -6,12 +6,14 @@ import { DbHealth } from './db-health.js';
 import {
   SqliteAuditLogRepository,
   SqliteJobQueue,
+  SqlitePluginRepository,
   SqliteSessionRepository,
   SqliteUserRepository,
 } from './repositories/sqlite.js';
 import {
   AUDIT_LOG_REPOSITORY,
   JOB_QUEUE,
+  PLUGIN_REPOSITORY,
   SESSION_REPOSITORY,
   USER_REPOSITORY,
 } from './repositories/types.js';
@@ -58,7 +60,19 @@ import {
       inject: [DatabaseHandle],
       useFactory: (h: DatabaseHandle) => new SqliteJobQueue(h),
     },
+    {
+      provide: PLUGIN_REPOSITORY,
+      inject: [DatabaseHandle],
+      useFactory: (h: DatabaseHandle) => new SqlitePluginRepository(h),
+    },
   ],
-  exports: [DbHealth, USER_REPOSITORY, SESSION_REPOSITORY, AUDIT_LOG_REPOSITORY, JOB_QUEUE],
+  exports: [
+    DbHealth,
+    USER_REPOSITORY,
+    SESSION_REPOSITORY,
+    AUDIT_LOG_REPOSITORY,
+    JOB_QUEUE,
+    PLUGIN_REPOSITORY,
+  ],
 })
 export class DbModule {}

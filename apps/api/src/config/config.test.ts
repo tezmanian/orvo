@@ -22,6 +22,7 @@ describe('loadConfig', () => {
       host: '127.0.0.1',
       port: 4000,
       dataDir: '/repo/data',
+      pluginsDir: '/repo/plugins',
       databaseUrl: 'file:/repo/data/orvo.db',
       webOrigin: 'http://127.0.0.1:3000',
       cookieSecure: true,
@@ -34,6 +35,15 @@ describe('loadConfig', () => {
       executorClientKey: '/repo/data/executor-client/api-client.key',
       executorCaCert: '/repo/data/executor-client/ca.crt',
     });
+  });
+
+  it('resolves ORVO_PLUGINS_DIR against the base directory', () => {
+    expect(loadConfig({ ORVO_PLUGINS_DIR: 'extra/plugins' }, BASE).pluginsDir).toBe(
+      '/repo/extra/plugins',
+    );
+    expect(loadConfig({ ORVO_PLUGINS_DIR: '/opt/orvo-plugins' }, BASE).pluginsDir).toBe(
+      '/opt/orvo-plugins',
+    );
   });
 
   it('reads cookie, session and setup token settings', () => {

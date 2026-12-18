@@ -3,10 +3,18 @@ import { createTempDb, type TempDb } from '../test-helpers.js';
 import {
   SqliteAuditLogRepository,
   SqliteJobQueue,
+  SqlitePluginRepository,
   SqliteSessionRepository,
   SqliteUserRepository,
 } from './sqlite.js';
-import type { AuditLogRepository, JobQueue, SessionRepository, UserRepository } from './types.js';
+import type {
+  AuditLogRepository,
+  JobQueue,
+  PluginRepository,
+  PluginUpsert,
+  SessionRepository,
+  UserRepository,
+} from './types.js';
 
 /*
  * Contract tests against the repository interfaces. A PostgreSQL
@@ -17,6 +25,7 @@ interface Repos {
   sessions: SessionRepository;
   audit: AuditLogRepository;
   jobs: JobQueue;
+  plugins: PluginRepository;
 }
 
 let tmp: TempDb;
@@ -29,6 +38,7 @@ beforeEach(() => {
     sessions: new SqliteSessionRepository(tmp.handle),
     audit: new SqliteAuditLogRepository(tmp.handle),
     jobs: new SqliteJobQueue(tmp.handle),
+    plugins: new SqlitePluginRepository(tmp.handle),
   };
 });
 afterEach(() => tmp.cleanup());
@@ -318,5 +328,97 @@ describe('JobQueue', () => {
   it('ignores fail for jobs that are not running', async () => {
     await repos.jobs.enqueue({ id: 'j1', type: 't' }, t0);
     expect(await repos.jobs.fail('j1', 'x')).toBeUndefined();
+  });
+});
+
+describe('PluginRepository', () => {
+  const plugin = (over: Partial<PluginUpsert> = {}): PluginUpsert => ({
+    id: 'docker',
+    pluginId: 'docker',
+    name: 'Docker',
+    version: '0.1.0',
+    state: 'pending-approval',
+    manifest: { id: 'docker' },
+    manifestHash: 'abc',
+    requestedPermissions: ['resources.read'],
+    approvedPermissions: null,
+    errors: [],
+    path: 'docker',
+    missing: false,
+    note: null,
+    ...over,
+  });
+
+  it('inserts, finds and lists ordered by id', async () => {
+    const created = await repos.plugins.upsert(plugin({ id: 'b', path: 'b' }), t0);
+    await repos.plugins.upsert(plugin({ id: 'a', path: 'a' }), t0);
+    expect(created).toMatchObject({
+      id: 'b',
+      state: 'pending-approval',
+      manifest: { id: 'docker' },
+      requestedPermissions: ['resources.read'],
+      approvedPermissions: null,
+      missing: false,
+      discoveredAt: t0,
+      updatedAt: t0,
+    });
+    expect(await repos.plugins.findById('b')).toEqual(created);
+    expect(await repos.plugins.findById('zzz')).toBeUndefined();
+    expect((await repos.plugins.list()).map((p) => p.id)).toEqual(['a', 'b']);
+  });
+
+  it('upsert replaces the row but keeps discoveredAt', async () => {
+    await repos.plugins.upsert(plugin(), t0);
+    const updated = await repos.plugins.upsert(
+      plugin({ state: 'invalid', manifest: null, errors: ['broken'], missing: true }),
+      at(1000),
+    );
+    expect(updated).toMatchObject({
+      state: 'invalid',
+      manifest: null,
+      errors: ['broken'],
+      missing: true,
+      discoveredAt: t0,
+      updatedAt: at(1000),
+    });
+    expect(await repos.plugins.list()).toHaveLength(1);
+  });
+
+  it('setState is a compare-and-set on the current state', async () => {
+    await repos.plugins.upsert(plugin(), t0);
+    expect(await repos.plugins.setState('docker', ['approved'], 'enabled', null, at(1))).toBe(
+      undefined,
+    );
+    const denied = await repos.plugins.setState(
+      'docker',
+      ['pending-approval'],
+      'disabled',
+      'denied',
+      at(2),
+    );
+    expect(denied).toMatchObject({ state: 'disabled', note: 'denied', updatedAt: at(2) });
+    expect(await repos.plugins.setState('nope', ['disabled'], 'enabled', null)).toBeUndefined();
+  });
+
+  it('setApproval stores the approved permissions together with the state', async () => {
+    await repos.plugins.upsert(plugin(), t0);
+    const approved = await repos.plugins.setApproval(
+      'docker',
+      ['pending-approval'],
+      'approved',
+      ['resources.read'],
+      null,
+      at(5),
+    );
+    expect(approved).toMatchObject({ state: 'approved', approvedPermissions: ['resources.read'] });
+    expect(
+      await repos.plugins.setApproval('docker', ['pending-approval'], 'approved', [], null),
+    ).toBeUndefined();
+  });
+
+  it('reset removes everything', async () => {
+    await repos.plugins.upsert(plugin(), t0);
+    await repos.plugins.reset();
+    expect(await repos.plugins.list()).toEqual([]);
   });
 });

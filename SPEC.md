@@ -83,7 +83,10 @@ These rules apply to every feature and every plugin:
   (ARCHITECTURE.md, "Credential store"). Admins manage them through
   `/api/credentials` (list, create, replace, delete with explicit
   `{confirm: true}`); responses contain metadata only and every change is
-  audited without the secret.
+  audited without the secret. The web UI offers this under Settings > Credentials
+  (list of metadata, add, replace secret, delete behind a confirmation dialog);
+  secret fields are never pre-filled, stored or logged and are cleared after
+  submit.
 - **Docker through the API.** `/api/docker/hosts` lists the executor's Docker
   endpoints; containers can be listed and inspected (`viewer`) and started,
   stopped and restarted (`operator`). Stop and restart need a one-time
@@ -108,6 +111,24 @@ These rules apply to every feature and every plugin:
 - **Plugins are isolated** and only get the permissions their manifest declares
   and the admin approved. Manifest v1 and the plugin protocol are specified in
   ADR 0003; action forms have no `secret` field type (use `credentialRef`).
+- **Plugin approval.** Plugins in `plugins/*` are found by a scan (start-up and
+  `POST /api/plugins/rescan`), their `manifest.json` is validated and every new
+  plugin waits for an admin decision, even if it asks for no permissions. Only
+  approved plugins can be enabled; a changed permission set invalidates the
+  approval. Endpoints (admin only, CSRF, audited): `GET /api/plugins`,
+  `GET /api/plugins/:id`, `POST /api/plugins/:id/{approve,deny,enable,disable}`,
+  `POST /api/plugins/rescan`.
+
+  ```
+  (new, valid) -> pending-approval --approve--> approved --enable--> enabled
+        |               |  ^  deny                |  ^                 |
+        |               v  |                      |  +---disable------+
+        |            disabled <--------disable----+     (enable again)
+        v
+     invalid  (bad manifest, cross-plugin error, directory gone = missing)
+
+  Changed permissions on any scan: approved/enabled/disabled -> pending-approval
+  ```
 
 ## Glossary
 

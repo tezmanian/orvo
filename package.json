@@ -10,9 +10,9 @@
   "scripts": {
     "dev": "pnpm -r --parallel --filter ./apps/** dev",
     "build": "pnpm -r build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm --filter @orvo/plugin-sdk build && pnpm -r typecheck",
     "lint": "eslint .",
-    "test": "pnpm -r test",
+    "test": "pnpm --filter @orvo/plugin-sdk build && pnpm -r test",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check:go": "bash scripts/check-go.sh",

@@ -95,6 +95,8 @@ export const envSchema = z.object({
     .max(65535, 'ORVO_API_PORT must be an integer between 1 and 65535')
     .default(4000),
   ORVO_DATA_DIR: z.string().min(1, 'ORVO_DATA_DIR must not be empty').default('./data'),
+  /** Directory that holds the plugin packages; default `<repo>/plugins`. Never taken from a request. */
+  ORVO_PLUGINS_DIR: z.string().min(1, 'ORVO_PLUGINS_DIR must not be empty').optional(),
   DATABASE_URL: databaseUrl.optional(),
   ORVO_WEB_ORIGIN: webOrigin.default('http://127.0.0.1:3000'),
   /** Set to "false" only for local plain-http development. */

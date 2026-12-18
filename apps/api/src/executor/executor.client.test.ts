@@ -119,6 +119,7 @@ function writeFiles(files: { cert: string; key: string; ca: string }): AppConfig
     host: '127.0.0.1',
     port: 4000,
     dataDir: dir,
+    pluginsDir: join(dir, 'plugins'),
     databaseUrl: `file:${dir}/orvo.db`,
     webOrigin: 'http://127.0.0.1:3000',
     cookieSecure: true,
