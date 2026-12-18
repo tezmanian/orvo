@@ -449,7 +449,7 @@ start-up is not a start-up error; it is reported per action.
 
 ## Plugin host: catalog and approval
 
-`apps/api/src/plugins` (ADR 0003, ADR 0013). This part only knows which plugins
+`apps/api/src/plugins` (ADR 0003). This part only knows which plugins
 exist and whether the admin allowed them; it starts no process and builds no
 capability registry yet.
 
