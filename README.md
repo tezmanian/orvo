@@ -20,11 +20,11 @@ Requirements: Node.js >= 22.13, pnpm 10, Go >= 1.24.
 pnpm install
 pnpm check          # format, lint, typecheck, tests (Node + Go)
 pnpm dev            # web on :3000, api on :4000
-go run ./services/executor/cmd/executor   # executor on 127.0.0.1:4100
 ```
 
-Health checks: `GET http://127.0.0.1:4000/api/health`,
-`GET http://127.0.0.1:4100/health`.
+The executor serves mutual TLS only, see "First run" below.
+
+Health check of the API: `GET http://127.0.0.1:4000/api/health`.
 
 ## Local development
 
@@ -41,6 +41,26 @@ database is a file in the data directory (`./data`, relative to the repository
 root). There is no database container; PostgreSQL support follows in a later
 ticket. Note: the API reads real environment variables; export the values from
 `.env` (e.g. `set -a; . ./.env; set +a`) before starting.
+
+## First run (executor PKI)
+
+The executor and the API talk over mutual TLS, so the executor PKI must exist
+before either of them starts. From the repository root:
+
+```sh
+cd services/executor
+go run ./cmd/executor init -data-dir ../../data/executor -export-dir ../../data/executor-client
+go run ./cmd/executor serve -data-dir ../../data/executor   # https://127.0.0.1:4100
+```
+
+`-export-dir` writes the API client certificate and key plus the CA certificate
+(never the CA key) to `data/executor-client`, which is where the API looks by
+default (`ORVO_EXECUTOR_CLIENT_CERT`, `ORVO_EXECUTOR_CLIENT_KEY`,
+`ORVO_EXECUTOR_CA_CERT`). `init` refuses to overwrite an existing PKI.
+
+To rotate the API certificate: `executor rotate-client -data-dir ... -export-dir
+...`, then restart the API. The old certificate is revoked immediately. Details:
+[ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Security
 

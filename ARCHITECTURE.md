@@ -31,7 +31,8 @@ reasoning are in [docs/decisions](docs/decisions).
 
 1. **Browser → web/api**: session cookie (httpOnly, SameSite=strict), CSRF
    protection for mutating requests, 2FA for admins.
-2. **api → executor**: mutual TLS with keys generated on first start. The
+2. **api → executor**: mutual TLS (TLS 1.3) with keys from `executor init`
+   (see "mTLS between API and executor" below). The
    executor authorises every request again (role + action allowlist) and
    requires a fresh confirmation token for destructive actions. A compromised
    npm dependency in web or api must not be able to read credentials.
@@ -61,10 +62,68 @@ exit code 1). Other code gets the config injected, never `process.env`.
 Variables (see `.env.example`): `ORVO_API_HOST` (127.0.0.1), `ORVO_API_PORT`
 (4000), `ORVO_DATA_DIR` (./data), `DATABASE_URL` (`file:<ORVO_DATA_DIR>/orvo.db`,
 SQLite only), `ORVO_WEB_ORIGIN` (http://127.0.0.1:3000), `ORVO_EXECUTOR_URL`
-(http://127.0.0.1:4100, http or https). Relative paths resolve against the
+(https://127.0.0.1:4100, https only; `http://` is rejected),
+`ORVO_EXECUTOR_CLIENT_CERT`, `ORVO_EXECUTOR_CLIENT_KEY` and
+`ORVO_EXECUTOR_CA_CERT` (default `<ORVO_DATA_DIR>/executor-client/{api-client.crt,api-client.key,ca.crt}`). Relative paths resolve against the
 repository root. The data directory is created with mode 0700; an existing,
 more open directory only triggers a warning. Error messages never contain the
 value of `DATABASE_URL`.
+
+## mTLS between API and executor
+
+The executor serves **HTTPS only** (TLS 1.3, standard library `crypto/tls`) and
+requires a client certificate signed by its own CA. There is no plain-HTTP mode
+and no fallback: without a valid PKI the executor does not start. It binds to
+`127.0.0.1:4100` unless `ORVO_EXECUTOR_ADDR` says otherwise (ADR 0008).
+
+**Files** (executor data directory, `ORVO_EXECUTOR_DATA_DIR` or `-data-dir`,
+default `./data/executor`; PKI in the `pki/` subdirectory, directory 0700,
+files 0600, written atomically):
+
+| File                               | Content                                                          |
+| ---------------------------------- | ---------------------------------------------------------------- |
+| `ca.crt`, `ca.key`                 | Local ECDSA P-256 CA. The CA key never leaves this directory.    |
+| `server.crt`, `server.key`         | Server certificate (SAN `127.0.0.1`, `::1`, `localhost`, `-san`) |
+| `api-client.crt`, `api-client.key` | Client certificate of the API (CN/SAN `orvo-api`, clientAuth)    |
+| `revoked.json`                     | Deny list: serial, CN and time of revoked client certificates    |
+
+**Commands**
+
+- `executor init [-data-dir D] [-san a,b] [-export-dir E] [-force]` creates the
+  PKI. It refuses to overwrite an existing PKI; `-force` replaces it and
+  invalidates every issued certificate.
+- `executor rotate-client [-data-dir D] [-export-dir E]` issues a new API client
+  certificate and puts the old serial on the deny list.
+- `-export-dir` copies `api-client.crt`, `api-client.key` and `ca.crt` (never
+  `ca.key`) to a target directory, so the API paths can be filled without
+  manual copying.
+- `executor serve` (default) runs the server.
+
+**Checks.** At start-up the executor checks the mode of the PKI directory and
+the private keys and refuses to start if they are accessible by group or
+others. The deny list is re-read on every handshake **and** on every request
+(identity middleware), so a revocation applies without a restart and also to
+kept-alive connections. A missing or defective deny list denies everything
+(fail closed). TLS session resumption is disabled so every connection is
+verified.
+
+**Identity in handlers.** The middleware stores the CN, DNS SANs and serial of
+the verified client certificate as `identity.Identity` in the request context
+(`identity.FromContext`) and logs them with each request, for authorisation and
+audit. No secrets are logged.
+
+**API side.** `ExecutorClient` (`apps/api/src/executor`) is a NestJS provider
+based on `node:https` with `cert`, `key` and `ca` read from
+`ORVO_EXECUTOR_CLIENT_CERT`, `ORVO_EXECUTOR_CLIENT_KEY` and
+`ORVO_EXECUTOR_CA_CERT`, `minVersion: TLSv1.3` and `rejectUnauthorized: true`.
+Missing or unreadable files stop the API at startup with a readable message.
+The client has narrow typed methods (currently `health()`), no generic request
+method. The files are read once: **after `executor rotate-client` the API must
+be restarted** to load the new certificate (no hot reload yet).
+
+**Accepted risk.** The client key is readable by the API process; a compromised
+API can use it, but only to trigger actions the executor allows (ADR 0002).
+Enrolment of host agents is out of scope here (separate ticket).
 
 ## Conventions
 
