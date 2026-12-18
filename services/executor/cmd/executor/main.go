@@ -79,7 +79,6 @@ func runServe(args []string, stderr io.Writer) int {
 
 	srv := server.NewHTTPServer(addr, server.New(revoker, dispatcher, logger), tlsConfig)
 
-
 	failed := make(chan error, 1)
 	go func() {
 		logger.Info("executor listening (mTLS, TLS 1.3)", "addr", addr, "version", server.Version)
