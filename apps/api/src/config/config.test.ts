@@ -24,7 +24,10 @@ describe('loadConfig', () => {
       dataDir: '/repo/data',
       databaseUrl: 'file:/repo/data/orvo.db',
       webOrigin: 'http://127.0.0.1:3000',
-      executorUrl: 'http://127.0.0.1:4100',
+      executorUrl: 'https://127.0.0.1:4100',
+      executorClientCert: '/repo/data/executor-client/api-client.crt',
+      executorClientKey: '/repo/data/executor-client/api-client.key',
+      executorCaCert: '/repo/data/executor-client/ca.crt',
     });
   });
 
@@ -64,6 +67,32 @@ describe('loadConfig', () => {
     expect(messages({ ORVO_WEB_ORIGIN: 'http://x/path' })).toContain('ORVO_WEB_ORIGIN');
     expect(messages({ ORVO_WEB_ORIGIN: 'ftp://x' })).toContain('ORVO_WEB_ORIGIN');
     expect(messages({ ORVO_EXECUTOR_URL: 'nope' })).toContain('ORVO_EXECUTOR_URL');
+  });
+
+  it('rejects plain http for the executor URL with a clear message', () => {
+    const msg = messages({ ORVO_EXECUTOR_URL: 'http://127.0.0.1:4100' });
+    expect(msg).toContain('ORVO_EXECUTOR_URL');
+    expect(msg).toContain('https://');
+    expect(msg).toContain('mutual TLS');
+  });
+
+  it('rejects executor URLs with path or credentials', () => {
+    expect(messages({ ORVO_EXECUTOR_URL: 'https://x:4100/api' })).toContain('ORVO_EXECUTOR_URL');
+    expect(messages({ ORVO_EXECUTOR_URL: 'https://u:p@x:4100' })).toContain('ORVO_EXECUTOR_URL');
+  });
+
+  it('resolves the executor client paths (relative to the base, defaults under the data dir)', () => {
+    const cfg = loadConfig(
+      {
+        ORVO_EXECUTOR_CLIENT_CERT: 'certs/c.crt',
+        ORVO_EXECUTOR_CLIENT_KEY: '/abs/c.key',
+        ORVO_DATA_DIR: '/var/orvo',
+      },
+      BASE,
+    );
+    expect(cfg.executorClientCert).toBe('/repo/certs/c.crt');
+    expect(cfg.executorClientKey).toBe('/abs/c.key');
+    expect(cfg.executorCaCert).toBe('/var/orvo/executor-client/ca.crt');
   });
 
   it('reports several errors at once', () => {

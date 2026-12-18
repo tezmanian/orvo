@@ -12,7 +12,12 @@ export interface AppConfig {
   databaseUrl: string;
   /** Origin allowed for CORS / cookies. */
   webOrigin: string;
+  /** https origin of the executor (mutual TLS only). */
   executorUrl: string;
+  /** Absolute paths of the mTLS material used by the ExecutorClient. */
+  executorClientCert: string;
+  executorClientKey: string;
+  executorCaCert: string;
 }
 
 export class ConfigError extends Error {
@@ -52,6 +57,7 @@ export function loadConfig(
   const databaseUrl = raw.DATABASE_URL
     ? `file:${resolveFilePath(raw.DATABASE_URL.slice('file:'.length), baseDir)}`
     : `file:${resolve(dataDir, 'orvo.db')}`;
+  const executorClientDir = resolve(dataDir, 'executor-client');
   return {
     host: raw.ORVO_API_HOST,
     port: raw.ORVO_API_PORT,
@@ -59,7 +65,34 @@ export function loadConfig(
     databaseUrl,
     webOrigin: new URL(raw.ORVO_WEB_ORIGIN).origin,
     executorUrl: raw.ORVO_EXECUTOR_URL,
+    executorClientCert: resolveOptional(
+      raw.ORVO_EXECUTOR_CLIENT_CERT,
+      baseDir,
+      executorClientDir,
+      'api-client.crt',
+    ),
+    executorClientKey: resolveOptional(
+      raw.ORVO_EXECUTOR_CLIENT_KEY,
+      baseDir,
+      executorClientDir,
+      'api-client.key',
+    ),
+    executorCaCert: resolveOptional(
+      raw.ORVO_EXECUTOR_CA_CERT,
+      baseDir,
+      executorClientDir,
+      'ca.crt',
+    ),
   };
+}
+
+function resolveOptional(
+  value: string | undefined,
+  baseDir: string,
+  defaultDir: string,
+  defaultName: string,
+): string {
+  return value === undefined ? resolve(defaultDir, defaultName) : resolveFilePath(value, baseDir);
 }
 
 function resolveFilePath(path: string, baseDir: string): string {
