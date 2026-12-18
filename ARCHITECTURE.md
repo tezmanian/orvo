@@ -312,6 +312,38 @@ confirmation token. Secrets only travel in the request params; the action log
 never contains params, and error messages never echo values. Backup: see
 `docs/backup-credentials.md`.
 
+**API routes** (`apps/api/src/credentials`, `@Roles('admin')`, ADR 0013). The API
+forwards to the actions above through narrow `ExecutorClient` methods
+(`createCredential`, `replaceCredential`, `deleteCredential`, `listCredentials`);
+`user` and `role` come from the session, never from the body.
+
+| Route                         | Body                         | Answer                  |
+| ----------------------------- | ---------------------------- | ----------------------- |
+| `GET /api/credentials`        | none                         | `{entries: [metadata]}` |
+| `POST /api/credentials`       | `{type, name, secret}`       | metadata (201)          |
+| `PUT /api/credentials/:id`    | `{secret}`                   | metadata                |
+| `DELETE /api/credentials/:id` | `{confirm: true}` (required) | `{deleted: true}`       |
+
+Bodies are validated with zod (`.strict()`, type allowlist, name pattern of the
+executor, secret up to 8 KiB, 96 KiB for `kubeconfig`). Responses carry
+metadata only (`id`, `type`, `name`, `created`, `updated`). Delete without
+`confirm: true` is answered with 400 before the executor is contacted; with it
+the client first requests a confirmation token (`POST /confirmations`) and
+sends it with the action. The two calls are not atomic and the token is single
+use (60 s), so a failed delete has to be repeated from the start. Validation
+errors list field paths and rules, never values. Executor errors are mapped to
+fixed texts per code (400/403/404/409/502/504); the executor's message and the
+request are never copied. Request bodies up to 128 KiB are accepted (the Express
+default of 100 KiB would reject kubeconfigs); the limit is global because a
+per-route limit would need `express` as a direct dependency.
+
+**Audit.** `CredentialsService` writes exactly one entry per create/replace/delete
+(`credentials.create`, `credentials.replace`, `credentials.delete`; target
+`credential` + id; details `credentialType`, `name`, `status`, `code`; result
+`success`/`failure`), never the secret or the body. A rejected delete
+without confirmation is recorded as failure. Listing is not audited. A failed
+audit write does not fail the request (ADR 0012).
+
 ## Docker integration
 
 `services/executor/internal/docker` talks to the Docker Engine API with the

@@ -4,8 +4,10 @@ import { type AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type INestApplication, type Type } from '@nestjs/common';
-import { Test } from '@nestjs/testing';
+import { type INestApplication, type ModuleMetadata, type Type } from '@nestjs/common';
+import { type NestExpressApplication } from '@nestjs/platform-express';
+import { configureHttp } from '../http-setup.js';
+import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import { AuthModule } from '../auth/auth.module.js';
 import { CLOCK } from '../auth/clock.js';
 import { CsrfService } from '../auth/csrf.js';
@@ -53,7 +55,13 @@ export class AuditHarness {
   private csrf!: CsrfService;
 
   async start(
-    extra: { controllers?: Type<unknown>[]; env?: Record<string, string> } = {},
+    extra: {
+      controllers?: Type<unknown>[];
+      imports?: NonNullable<ModuleMetadata['imports']>;
+      env?: Record<string, string>;
+      /** Override providers (e.g. the executor client) before the module compiles. */
+      configure?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
+    } = {},
   ): Promise<this> {
     const config = loadConfig(
       {
@@ -66,16 +74,17 @@ export class AuditHarness {
     );
     const sink = (message: unknown, ...rest: unknown[]) =>
       void this.logs.push([message, ...rest].map(String).join(' '));
-    const moduleRef = await Test.createTestingModule({
-      imports: [ConfigModule.forRoot(config), DbModule, AuthModule],
+    const builder = Test.createTestingModule({
+      imports: [ConfigModule.forRoot(config), DbModule, AuthModule, ...(extra.imports ?? [])],
       controllers: extra.controllers ?? [],
     })
       .overrideProvider(CLOCK)
-      .useValue(this.clock)
-      .compile();
-    this.app = moduleRef.createNestApplication({
+      .useValue(this.clock);
+    const moduleRef = await (extra.configure ? extra.configure(builder) : builder).compile();
+    this.app = moduleRef.createNestApplication<NestExpressApplication>({
       logger: { log: sink, error: sink, warn: sink, debug: sink, verbose: sink },
     });
+    configureHttp(this.app as NestExpressApplication);
     this.app.setGlobalPrefix('api');
     await this.app.init();
     await this.app.listen(0, '127.0.0.1');
@@ -111,11 +120,15 @@ export class AuditHarness {
   send(
     method: string,
     path: string,
-    options: { as?: TestUser; body?: unknown; csrf?: boolean } = {},
+    options: { as?: TestUser; body?: unknown; raw?: string; csrf?: boolean } = {},
   ): Promise<Reply> {
     const headers: Record<string, string> = {};
-    const payload = options.body === undefined ? undefined : JSON.stringify(options.body);
-    if (payload !== undefined) headers['content-type'] = 'application/json';
+    const payload =
+      options.raw ?? (options.body === undefined ? undefined : JSON.stringify(options.body));
+    if (payload !== undefined) {
+      headers['content-type'] = 'application/json';
+      headers['content-length'] = String(Buffer.byteLength(payload));
+    }
     if (options.as) {
       headers.cookie = options.as.cookie;
       if (options.csrf !== false) headers['x-csrf-token'] = options.as.csrf;

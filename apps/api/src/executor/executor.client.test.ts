@@ -239,19 +239,22 @@ describe('ExecutorClient', () => {
     const methods = Object.getOwnPropertyNames(ExecutorClient.prototype).filter(
       (m) => m !== 'constructor' && !m.startsWith('#'),
     );
-    expect(methods.filter((m) => ![
-          'health',
-          'onModuleDestroy',
-          'getJson',
-          'postJson',
-          'runAction',
-          'createCredential',
-          'replaceCredential',
-          'deleteCredential',
-          'listCredentials',
-        ].includes(m))).toEqual(
-      [],
-    );
+    expect(
+      methods.filter(
+        (m) =>
+          ![
+            'health',
+            'onModuleDestroy',
+            'getJson',
+            'postJson',
+            'runAction',
+            'createCredential',
+            'replaceCredential',
+            'deleteCredential',
+            'listCredentials',
+          ].includes(m),
+      ),
+    ).toEqual([]);
   });
 });
 

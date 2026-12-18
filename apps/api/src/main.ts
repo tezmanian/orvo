@@ -1,6 +1,8 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
+import { type NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module.js';
+import { configureHttp } from './http-setup.js';
 import { ensureDataDir, loadConfigOrExit } from './config/config.js';
 
 async function bootstrap(): Promise<void> {
@@ -11,7 +13,10 @@ async function bootstrap(): Promise<void> {
   });
   ensureDataDir(config.dataDir);
 
-  const app = await NestFactory.create(AppModule.forRoot(config), { abortOnError: false });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule.forRoot(config), {
+    abortOnError: false,
+  });
+  configureHttp(app);
   app.setGlobalPrefix('api');
   app.enableShutdownHooks();
   // Only the web UI may call the API from a browser; cookies need credentials.

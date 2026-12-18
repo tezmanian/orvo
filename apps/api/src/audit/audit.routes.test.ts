@@ -32,6 +32,10 @@ const EXPECTED_SKIPS = [
   'AuthController.logout',
   'AuthController.enroll',
   'AuthController.verify',
+  // CredentialsService writes the entries itself (credential type and name).
+  'CredentialsController.create',
+  'CredentialsController.replace',
+  'CredentialsController.delete',
 ];
 
 let dir: string | undefined;
