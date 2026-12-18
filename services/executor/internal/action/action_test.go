@@ -378,3 +378,60 @@ func TestNoPassthroughActionNames(t *testing.T) {
 		t.Fatalf("registry not empty: %v", r.Names())
 	}
 }
+
+func TestMultilineField(t *testing.T) {
+	plain := Schema{{Name: "text", Type: String, MaxLen: 64}}
+	multi := Schema{{Name: "text", Type: String, MaxLen: 64, Multiline: true}}
+	const withNewline = `{"text":"a\nb\tc\r\n"}`
+	if _, err := plain.Validate(json.RawMessage(withNewline)); CodeOf(err) != CodeInvalidParams {
+		t.Errorf("plain string accepted newline: %v", err)
+	}
+	p, err := multi.Validate(json.RawMessage(withNewline))
+	if err != nil {
+		t.Fatalf("multiline rejected newline: %v", err)
+	}
+	if p.String("text") != "a\nb\tc\r\n" {
+		t.Errorf("text = %q", p.String("text"))
+	}
+	// Other control characters stay forbidden, and errors do not echo values.
+	_, err = multi.Validate(json.RawMessage(`{"text":"a\u0000b"}`))
+	if CodeOf(err) != CodeInvalidParams || strings.Contains(err.Error(), "a\x00b") {
+		t.Errorf("NUL accepted or echoed: %v", err)
+	}
+	if _, err := multi.Validate(json.RawMessage(`{"text":"a\u001bb"}`)); CodeOf(err) != CodeInvalidParams {
+		t.Errorf("ESC accepted: %v", err)
+	}
+	reg := NewRegistry()
+	bad := Spec{Name: "test.thing.bad", MinRole: RoleViewer, Handler: func(context.Context, Call) (any, error) { return nil, nil }}
+	bad.Schema = Schema{{Name: "n", Type: Int, Min: 0, Max: 1, Multiline: true}}
+	if err := reg.Register(bad); err == nil {
+		t.Error("multiline on an int field accepted")
+	}
+}
+
+func TestPerActionParamsLimit(t *testing.T) {
+	f := newFixture(t)
+	h := func(context.Context, Call) (any, error) { return "ok", nil }
+	schema := Schema{{Name: "blob", Type: String, MaxLen: 100000}}
+	for _, s := range []Spec{
+		{Name: "test.big.write", MinRole: RoleViewer, Schema: schema, Handler: h, MaxParamsBytes: 64 << 10},
+		{Name: "test.small.write", MinRole: RoleViewer, Schema: schema, Handler: h},
+	} {
+		if err := f.reg.Register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	params := `{"blob":"` + strings.Repeat("a", 32<<10) + `"}`
+	if _, err := f.d.Execute(context.Background(), env("viewer", "test.big.write", params, "")); err != nil {
+		t.Errorf("opt-in limit: %v", err)
+	}
+	_, err := f.d.Execute(context.Background(), env("viewer", "test.small.write", params, ""))
+	wantCode(t, err, CodeInvalidParams)
+
+	for _, limit := range []int{-1, MaxParamsBytesCeiling + 1} {
+		s := Spec{Name: "test.bad.write", MinRole: RoleViewer, Handler: h, MaxParamsBytes: limit}
+		if err := NewRegistry().Register(s); err == nil {
+			t.Errorf("limit %d accepted", limit)
+		}
+	}
+}

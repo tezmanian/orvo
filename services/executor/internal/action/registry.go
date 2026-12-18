@@ -29,6 +29,11 @@ type Spec struct {
 	Destructive bool
 	Schema      Schema
 	Handler     Handler
+
+	// MaxParamsBytes overrides the default params size limit
+	// (action.MaxParamsBytes) for this action. 0 keeps the default; the value
+	// must not exceed MaxParamsBytesCeiling.
+	MaxParamsBytes int
 }
 
 var nameRE = regexp.MustCompile(`^[a-z][a-z0-9]*\.[a-z][a-z0-9]*\.[a-z][a-z0-9]*$`)
@@ -75,6 +80,9 @@ func (r *Registry) Register(s Spec) error {
 	}
 	if s.Handler == nil {
 		return fmt.Errorf("action %q: handler required", s.Name)
+	}
+	if s.MaxParamsBytes < 0 || s.MaxParamsBytes > MaxParamsBytesCeiling {
+		return fmt.Errorf("action %q: params limit must be between 0 and %d", s.Name, MaxParamsBytesCeiling)
 	}
 	if err := s.Schema.check(); err != nil {
 		return fmt.Errorf("action %q: %w", s.Name, err)

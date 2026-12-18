@@ -13,6 +13,7 @@ const (
 	CodeUnknownAction        Code = "unknown_action"
 	CodeInvalidRequest       Code = "invalid_request"
 	CodeInvalidParams        Code = "invalid_params"
+	CodeNotFound             Code = "not_found"
 	CodeForbidden            Code = "forbidden"
 	CodeConfirmationRequired Code = "confirmation_required"
 	CodeConfirmationInvalid  Code = "confirmation_invalid"
@@ -43,7 +44,7 @@ func CodeOf(err error) Code {
 // HTTPStatus maps an error to an HTTP status code.
 func HTTPStatus(err error) int {
 	switch CodeOf(err) {
-	case CodeUnknownAction:
+	case CodeUnknownAction, CodeNotFound:
 		return http.StatusNotFound
 	case CodeInvalidRequest:
 		return http.StatusBadRequest
