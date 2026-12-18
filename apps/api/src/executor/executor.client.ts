@@ -95,12 +95,21 @@ const containerSummarySchema = z.object({
   state: z.string(),
   status: z.string(),
   created: z.string(),
-  ports: z.array(portSchema).nullable().transform((v) => v ?? []),
-  labels: z.record(z.string(), z.string()).nullable().transform((v) => v ?? {}),
+  ports: z
+    .array(portSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  labels: z
+    .record(z.string(), z.string())
+    .nullable()
+    .transform((v) => v ?? {}),
 });
 
 const dockerContainerListSchema = z.object({
-  containers: z.array(containerSummarySchema).nullable().transform((v) => v ?? []),
+  containers: z
+    .array(containerSummarySchema)
+    .nullable()
+    .transform((v) => v ?? []),
   truncated: z.boolean().optional(),
 });
 
@@ -120,7 +129,10 @@ const containerDetailSchema = z.object({
     finishedAt: z.string().optional(),
   }),
   restartPolicy: z.object({ name: z.string(), maximumRetryCount: z.number() }),
-  ports: z.array(portSchema).nullable().transform((v) => v ?? []),
+  ports: z
+    .array(portSchema)
+    .nullable()
+    .transform((v) => v ?? []),
   mounts: z
     .array(
       z.object({
@@ -143,7 +155,10 @@ const containerDetailSchema = z.object({
     )
     .nullable()
     .transform((v) => v ?? []),
-  labels: z.record(z.string(), z.string()).nullable().transform((v) => v ?? {}),
+  labels: z
+    .record(z.string(), z.string())
+    .nullable()
+    .transform((v) => v ?? {}),
 });
 
 const containerActionResultSchema = z.object({

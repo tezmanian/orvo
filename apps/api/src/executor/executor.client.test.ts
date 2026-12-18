@@ -652,7 +652,12 @@ describe('ExecutorClient docker actions', () => {
     expect(seen).toEqual([
       {
         path: 'POST /confirmations',
-        body: { user: 'user-2', role: 'operator', action: 'docker.container.stop', target: 'local' },
+        body: {
+          user: 'user-2',
+          role: 'operator',
+          action: 'docker.container.stop',
+          target: 'local',
+        },
       },
     ]);
   });

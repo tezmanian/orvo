@@ -450,6 +450,45 @@ or not accessible: `upstream_unavailable` (502). Timeout: `upstream_timeout`
 codes appear only in the action log (`reason`). An unreachable daemon at
 start-up is not a start-up error; it is reported per action.
 
+### Docker REST API
+
+`apps/api/src/docker` exposes the Docker actions as narrow REST routes. Hosts
+are the Docker endpoints configured in the executor (`docker.host.list`). The
+API validates host (`^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$`) and container id (the
+executor's pattern, max 128 characters) before it contacts the executor, passes
+the session's user id and role in the executor envelope and has no generic
+action pass-through: `ExecutorClient` has one typed method per action and
+validates every result with zod.
+
+| Route                                                      | Role     | Action                              |
+| ---------------------------------------------------------- | -------- | ----------------------------------- |
+| `GET /api/docker/hosts`                                    | viewer   | `docker.host.list`                  |
+| `GET /api/docker/hosts/:host/containers[?all=true]`        | viewer   | `docker.container.list`             |
+| `GET /api/docker/hosts/:host/containers/:id`               | viewer   | `docker.container.inspect`          |
+| `POST .../:id/confirmations` `{action: "stop"\|"restart"}` | operator | token request                       |
+| `POST .../:id/start`                                       | operator | `docker.container.start`            |
+| `POST .../:id/stop`, `.../restart` `{confirmationToken}`   | operator | `docker.container.stop` / `restart` |
+
+**Confirmation flow.** Stop and restart are destructive (ADR 0009). The client
+first calls `.../confirmations` and receives `{token, expiresAt}`: single use,
+short-lived (60 s), bound to user, action and target (the host). It then sends
+the token in the body of `stop`/`restart`; a missing token is rejected with
+400, an invalid, expired or reused one with 409 (a new token has to be
+requested). `start` needs no token. Tokens only travel in bodies; they are
+never logged and never part of audit entries or error messages.
+
+**Audit.** Confirmation, start, stop and restart are audited by the
+`AuditInterceptor` (`docker.container_confirm|start|stop|restart`, target type
+`docker.container`, target id the container id), success and failure. The
+interceptor stores body key names only. Known limitation: `@Audit` takes a
+single route parameter, so the host is not part of the entry.
+
+**Errors.** Executor codes map to fixed API errors: `forbidden` 403,
+`not_found` 404, `invalid_request`/`invalid_params` 400,
+`confirmation_required`/`confirmation_invalid` 409, `upstream_unavailable`/
+`upstream_error`/other 502, `upstream_timeout` 504. Docker responses may be up
+to 2 MiB (container lists); other executor answers are limited to 64 KiB.
+
 ## Conventions
 
 - Monorepo with pnpm workspaces; Node >= 22.13; TypeScript strict.

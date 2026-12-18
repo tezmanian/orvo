@@ -84,6 +84,12 @@ These rules apply to every feature and every plugin:
   `/api/credentials` (list, create, replace, delete with explicit
   `{confirm: true}`); responses contain metadata only and every change is
   audited without the secret.
+- **Docker through the API.** `/api/docker/hosts` lists the executor's Docker
+  endpoints; containers can be listed and inspected (`viewer`) and started,
+  stopped and restarted (`operator`). Stop and restart need a one-time
+  confirmation token from `POST .../:id/confirmations`, sent in the body; all
+  mutating calls are audited without the token (ARCHITECTURE.md, "Docker REST
+  API").
 - **Explicit actions only.** No generic "run any command" endpoint, neither in
   the API nor in the executor.
 - **Destructive actions need confirmation** (UI dialog). The executor re-checks
