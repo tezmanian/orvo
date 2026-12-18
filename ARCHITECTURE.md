@@ -51,6 +51,21 @@ reasoning are in [docs/decisions](docs/decisions).
   against a portable subset of SQL so a second dialect can be added without
   touching feature code (rules in ADR 0005).
 - Jobs use a small job table behind a `JobQueue` interface (no Redis).
+- Layout: `apps/api/src/db` holds the connection (`node:sqlite` via Drizzle, WAL,
+  foreign keys on, busy timeout; the file is created with mode 0600), the schema
+  (`schema.sqlite.ts`: `users`, `sessions`, `audit_log`, `jobs`), repository
+  interfaces with SQLite implementations (`UserRepository`, `SessionRepository`,
+  `AuditLogRepository`, `JobQueue`) and the `DbModule`. Drizzle is imported only
+  inside this directory.
+- Migrations are generated with `pnpm --filter @orvo/api db:generate` and
+  committed under `apps/api/drizzle/`. The API applies pending migrations
+  automatically and idempotently on start-up (folder resolved relative to the
+  package, not the cwd); `pnpm --filter @orvo/api db:migrate` does the same
+  manually.
+- `GET /api/health` returns `200 {"status":"ok","service":"api","db":"ok"}`. If
+  the database check (`SELECT 1`) fails it returns `503
+{"status":"error","service":"api","db":"error"}` so container health checks
+  fail.
 - Credentials are **not** in the database; the executor stores them encrypted
   in its own data directory.
 
