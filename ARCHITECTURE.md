@@ -312,7 +312,7 @@ confirmation token. Secrets only travel in the request params; the action log
 never contains params, and error messages never echo values. Backup: see
 `docs/backup-credentials.md`.
 
-**API routes** (`apps/api/src/credentials`, `@Roles('admin')`, ADR 0013). The API
+**API routes** (`apps/api/src/credentials`, `@Roles('admin')`). The API
 forwards to the actions above through narrow `ExecutorClient` methods
 (`createCredential`, `replaceCredential`, `deleteCredential`, `listCredentials`);
 `user` and `role` come from the session, never from the body.

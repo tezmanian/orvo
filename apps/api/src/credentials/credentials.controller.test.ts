@@ -108,12 +108,20 @@ describe('happy paths', () => {
 
   it('accepts a kubeconfig above the default 100 KiB body limit', async () => {
     const admin = await h.user('admin');
-    const secret = 'k'.repeat(95 * 1024);
+    // 86 KiB of text plus 10 KiB of newlines: a valid secret (<= 96 KiB), but
+    // the JSON body is ~106 KiB because each newline is escaped to two bytes.
+    const secret = 'k'.repeat(86 * 1024) + '\n'.repeat(10 * 1024);
     const res = await h.send('POST', '/api/credentials', {
       as: admin,
       body: { type: 'kubeconfig', name: 'k8s', secret },
     });
     expect(res.status).toBe(201);
+    // ~110 KiB body passes the body parser and is rejected by the schema.
+    const tooLong = await h.send('POST', '/api/credentials', {
+      as: admin,
+      body: { type: 'kubeconfig', name: 'k8s', secret: 'k'.repeat(110 * 1024) },
+    });
+    expect(tooLong.status).toBe(400);
     const big = await h.send('POST', '/api/credentials', {
       as: admin,
       body: { type: 'kubeconfig', name: 'k8s', secret: 'k'.repeat(130 * 1024) },
