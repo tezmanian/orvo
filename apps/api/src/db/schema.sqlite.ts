@@ -18,6 +18,12 @@ export const users = sqliteTable('users', {
   role: text('role').notNull(),
   /** 1 = account disabled, login refused. */
   disabled: integer('disabled').notNull().default(0),
+  /** TOTP secret encrypted with AES-256-GCM (`SecretBox`); null until enrolment started. */
+  totpSecretEnc: text('totp_secret_enc'),
+  /** 1 = TOTP enrolment completed (a code was verified). */
+  totpEnabled: integer('totp_enabled').notNull().default(0),
+  /** Last accepted TOTP time step (RFC 6238 counter); codes at or below it are replays. */
+  totpLastStep: integer('totp_last_step'),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
