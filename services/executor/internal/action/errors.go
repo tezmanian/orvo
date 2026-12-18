@@ -17,8 +17,7 @@ const (
 	CodeForbidden            Code = "forbidden"
 	CodeConfirmationRequired Code = "confirmation_required"
 	CodeConfirmationInvalid  Code = "confirmation_invalid"
-	CodeNotFound             Code = "not_found"
-	CodeUpstreamUnavailable  Code = "upstream_unavailable"
+	CodeUpstreamUnavailable Code = "upstream_unavailable"
 	CodeUpstreamTimeout      Code = "upstream_timeout"
 	CodeUpstreamError        Code = "upstream_error"
 	CodeInternal             Code = "internal_error"
@@ -64,8 +63,6 @@ func HTTPStatus(err error) int {
 		return http.StatusForbidden
 	case CodeConfirmationRequired:
 		return http.StatusConflict
-	case CodeNotFound:
-		return http.StatusNotFound
 	case CodeUpstreamUnavailable, CodeUpstreamError:
 		return http.StatusBadGateway
 	case CodeUpstreamTimeout:
