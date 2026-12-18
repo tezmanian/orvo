@@ -1,17 +1,23 @@
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { AppModule } from './app.module.js';
+import { ensureDataDir, loadConfigOrExit } from './config/config.js';
 
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule);
+  // Fail fast on invalid configuration, before anything else starts.
+  const config = loadConfigOrExit(process.env, {
+    error: (message) => console.error(message),
+    exit: (code) => process.exit(code),
+  });
+  ensureDataDir(config.dataDir);
+
+  const app = await NestFactory.create(AppModule.forRoot(config));
   app.setGlobalPrefix('api');
   app.enableShutdownHooks();
 
-  const port = Number(process.env.ORVO_API_PORT ?? 4000);
-  // Bind to localhost by default. Orvo is a LAN/VPN-only tool and must never be
+  // Host defaults to 127.0.0.1: Orvo is a LAN/VPN-only tool and must never be
   // exposed to the internet directly (see SPEC.md, "Security baseline").
-  const host = process.env.ORVO_API_HOST ?? '127.0.0.1';
-  await app.listen(port, host);
+  await app.listen(config.port, config.host);
 }
 
 void bootstrap();

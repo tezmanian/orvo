@@ -16,6 +16,7 @@ services/executor/bin/
 *.pem
 *.key
 data/
+apps/api/data/
 
 # Editors / OS
 .DS_Store

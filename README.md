@@ -26,6 +26,22 @@ go run ./services/executor/cmd/executor   # executor on 127.0.0.1:4100
 Health checks: `GET http://127.0.0.1:4000/api/health`,
 `GET http://127.0.0.1:4100/health`.
 
+## Local development
+
+```sh
+pnpm install
+cp .env.example .env     # all variables are documented in the file
+pnpm --filter @orvo/plugin-sdk build
+pnpm --filter @orvo/api build && pnpm --filter @orvo/api start
+```
+
+The API validates its configuration at startup and exits with a readable
+message if a variable is missing or invalid. Orvo uses SQLite (ADR 0005): the
+database is a file in the data directory (`./data`, relative to the repository
+root). There is no database container; PostgreSQL support follows in a later
+ticket. Note: the API reads real environment variables; export the values from
+`.env` (e.g. `set -a; . ./.env; set +a`) before starting.
+
 ## Security
 
 Orvo controls your whole homelab. Never expose it to the internet; use it from
