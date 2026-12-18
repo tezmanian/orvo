@@ -1,4 +1,18 @@
-import { and, asc, desc, eq, isNotNull, isNull, lt, lte, or } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { z } from 'zod';
 import { type DatabaseHandle, type OrmDatabase } from '../database.js';
 import { auditLog, jobs, sessions, users } from '../schema.sqlite.js';
@@ -6,6 +20,7 @@ import {
   type AuditEntry,
   type AuditLogRepository,
   type AuditOutcome,
+  type AuditQuery,
   JOB_DEFAULT_MAX_ATTEMPTS,
   type Job,
   type JobQueue,
@@ -287,6 +302,54 @@ export class SqliteAuditLogRepository implements AuditLogRepository {
       .limit(options.limit ?? 100)
       .all();
     return rows.map(toAudit);
+  }
+
+  async query(query: AuditQuery): Promise<{ items: AuditEntry[]; total: number }> {
+    const conditions = [];
+    if (query.actorUserId !== undefined) {
+      conditions.push(eq(auditLog.actorUserId, query.actorUserId));
+    }
+    if (query.action !== undefined) {
+      conditions.push(eq(auditLog.action, query.action));
+    }
+    if (query.actionPrefix !== undefined) {
+      // substr() instead of LIKE: no wildcard escaping needed.
+      conditions.push(
+        sql`substr(${auditLog.action}, 1, ${query.actionPrefix.length}) = ${query.actionPrefix}`,
+      );
+    }
+    if (query.from !== undefined) {
+      conditions.push(gte(auditLog.at, query.from.getTime()));
+    }
+    if (query.to !== undefined) {
+      conditions.push(lte(auditLog.at, query.to.getTime()));
+    }
+    const where = conditions.length > 0 ? and(...conditions) : undefined;
+    const rows = this.orm
+      .select()
+      .from(auditLog)
+      .where(where)
+      .orderBy(desc(auditLog.at), desc(auditLog.id))
+      .limit(query.limit)
+      .offset(query.offset)
+      .all();
+    const total = this.orm.select({ value: count() }).from(auditLog).where(where).get();
+    return { items: rows.map(toAudit), total: total?.value ?? 0 };
+  }
+
+  async deleteOlderThan(cutoff: Date, limit = 1000): Promise<number> {
+    const batch = this.orm
+      .select({ id: auditLog.id })
+      .from(auditLog)
+      .where(lt(auditLog.at, cutoff.getTime()))
+      .orderBy(asc(auditLog.at))
+      .limit(limit);
+    const rows = this.orm
+      .delete(auditLog)
+      .where(inArray(auditLog.id, batch))
+      .returning({ id: auditLog.id })
+      .all();
+    return rows.length;
   }
 }
 

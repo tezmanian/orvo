@@ -102,6 +102,8 @@ export const envSchema = z.object({
   ORVO_SESSION_IDLE_MINUTES: positiveInt('ORVO_SESSION_IDLE_MINUTES', 10_080).default(30),
   ORVO_SESSION_MAX_HOURS: positiveInt('ORVO_SESSION_MAX_HOURS', 720).default(12),
   ORVO_SETUP_TOKEN_MINUTES: positiveInt('ORVO_SETUP_TOKEN_MINUTES', 1_440).default(60),
+  /** Days audit entries are kept before the daily cleanup deletes them. */
+  ORVO_AUDIT_RETENTION_DAYS: positiveInt('ORVO_AUDIT_RETENTION_DAYS', 3650).default(365),
   ORVO_EXECUTOR_URL: executorUrl.default(EXECUTOR_DEFAULT_URL),
   ORVO_EXECUTOR_CLIENT_CERT: z.string().min(1).optional(),
   ORVO_EXECUTOR_CLIENT_KEY: z.string().min(1).optional(),

@@ -125,6 +125,7 @@ function writeFiles(files: { cert: string; key: string; ca: string }): AppConfig
     sessionIdleMs: 30 * 60_000,
     sessionMaxMs: 12 * 3_600_000,
     setupTokenTtlMs: 60 * 60_000,
+    auditRetentionMs: 365 * 86_400_000,
     executorUrl: 'https://127.0.0.1:1',
     ...paths,
   };

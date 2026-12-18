@@ -179,6 +179,86 @@ describe('AuditLogRepository', () => {
     expect(await repos.audit.list({ limit: 1 })).toHaveLength(1);
   });
 
+  describe('query', () => {
+    beforeEach(async () => {
+      const rows: [string, string | null, string, number][] = [
+        ['a1', 'u1', 'auth.login', 1],
+        ['a2', 'u2', 'auth.logout', 2],
+        ['a3', 'u1', 'docker.stop', 3],
+        ['a4', null, 'auth.login', 4],
+        ['a5', 'u1', 'auth_x.y', 5],
+      ];
+      for (const [id, actorUserId, action, t] of rows) {
+        await repos.audit.append({ id, actorUserId, action, outcome: 'success', at: at(t) });
+      }
+    });
+
+    const ids = (r: { items: { id: string }[] }) => r.items.map((i) => i.id);
+    const q = { limit: 50, offset: 0 };
+
+    it('returns everything newest first with the total', async () => {
+      const r = await repos.audit.query(q);
+      expect(ids(r)).toEqual(['a5', 'a4', 'a3', 'a2', 'a1']);
+      expect(r.total).toBe(5);
+    });
+
+    it('paginates and keeps the total', async () => {
+      const r = await repos.audit.query({ limit: 2, offset: 1 });
+      expect(ids(r)).toEqual(['a4', 'a3']);
+      expect(r.total).toBe(5);
+      expect(ids(await repos.audit.query({ limit: 2, offset: 4 }))).toEqual(['a1']);
+      expect((await repos.audit.query({ limit: 2, offset: 10 })).items).toEqual([]);
+    });
+
+    it('orders entries with the same timestamp by id, descending', async () => {
+      await repos.audit.append({ id: 'b1', action: 'x', outcome: 'success', at: at(5) });
+      expect(ids(await repos.audit.query({ limit: 3, offset: 0 }))).toEqual(['b1', 'a5', 'a4']);
+    });
+
+    it('filters by actor, action, prefix and time range', async () => {
+      expect(ids(await repos.audit.query({ ...q, actorUserId: 'u1' }))).toEqual(['a5', 'a3', 'a1']);
+      expect(ids(await repos.audit.query({ ...q, action: 'auth.login' }))).toEqual(['a4', 'a1']);
+      // A prefix is literal: `_` is not a wildcard and `auth.` does not match `auth_x.y`.
+      expect(ids(await repos.audit.query({ ...q, actionPrefix: 'auth.' }))).toEqual([
+        'a4',
+        'a2',
+        'a1',
+      ]);
+      expect(ids(await repos.audit.query({ ...q, from: at(2), to: at(4) }))).toEqual([
+        'a4',
+        'a3',
+        'a2',
+      ]);
+      const combined = await repos.audit.query({
+        ...q,
+        actorUserId: 'u1',
+        actionPrefix: 'auth.',
+        to: at(4),
+      });
+      expect(ids(combined)).toEqual(['a1']);
+      expect(combined.total).toBe(1);
+    });
+  });
+
+  describe('deleteOlderThan', () => {
+    beforeEach(async () => {
+      for (const t of [1, 2, 3]) {
+        await repos.audit.append({ id: `a${t}`, action: 'x', outcome: 'success', at: at(t) });
+      }
+    });
+
+    it('deletes only entries strictly older than the cutoff', async () => {
+      expect(await repos.audit.deleteOlderThan(at(3))).toBe(2);
+      expect((await repos.audit.list()).map((e) => e.id)).toEqual(['a3']);
+      expect(await repos.audit.deleteOlderThan(at(3))).toBe(0);
+    });
+
+    it('deletes at most `limit` entries per call, oldest first', async () => {
+      expect(await repos.audit.deleteOlderThan(at(10), 2)).toBe(2);
+      expect((await repos.audit.list()).map((e) => e.id)).toEqual(['a3']);
+    });
+  });
+
   it('survives deletion of the actor', async () => {
     await repos.users.create(newUser());
     await repos.audit.append({ id: 'a1', actorUserId: 'u1', action: 'x', outcome: 'success' });

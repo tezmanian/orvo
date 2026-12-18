@@ -28,6 +28,7 @@ describe('loadConfig', () => {
       sessionIdleMs: 30 * 60_000,
       sessionMaxMs: 12 * 3_600_000,
       setupTokenTtlMs: 60 * 60_000,
+      auditRetentionMs: 365 * 86_400_000,
       executorUrl: 'https://127.0.0.1:4100',
       executorClientCert: '/repo/data/executor-client/api-client.crt',
       executorClientKey: '/repo/data/executor-client/api-client.key',
@@ -49,6 +50,20 @@ describe('loadConfig', () => {
     expect(cfg.sessionIdleMs).toBe(5 * 60_000);
     expect(cfg.sessionMaxMs).toBe(2 * 3_600_000);
     expect(cfg.setupTokenTtlMs).toBe(10 * 60_000);
+  });
+
+  it('reads the audit retention in days', () => {
+    expect(loadConfig({ ORVO_AUDIT_RETENTION_DAYS: '30' }, BASE).auditRetentionMs).toBe(
+      30 * 86_400_000,
+    );
+    expect(loadConfig({ ORVO_AUDIT_RETENTION_DAYS: '3650' }, BASE).auditRetentionMs).toBe(
+      3650 * 86_400_000,
+    );
+  });
+
+  it.each(['0', '-1', '3651', 'abc', '1.5'])('rejects ORVO_AUDIT_RETENTION_DAYS=%s', (value) => {
+    const text = messages({ ORVO_AUDIT_RETENTION_DAYS: value });
+    expect(text).toContain('ORVO_AUDIT_RETENTION_DAYS must be an integer between 1 and 3650');
   });
 
   it('rejects invalid cookie and timeout settings', () => {

@@ -113,11 +113,36 @@ export interface AuditEntry {
   details: Record<string, unknown> | null;
 }
 
+export interface AuditQuery {
+  actorUserId?: string;
+  /** Exact action name. */
+  action?: string;
+  /** Matches every action that starts with this text (e.g. `auth.`). */
+  actionPrefix?: string;
+  /** Inclusive lower bound. */
+  from?: Date;
+  /** Inclusive upper bound. */
+  to?: Date;
+  limit: number;
+  offset: number;
+}
+
 export interface AuditLogRepository {
-  /** Append-only: there is deliberately no update or delete. */
+  /** There is deliberately no update; the only delete is the retention cleanup. */
   append(entry: NewAuditEntry): Promise<AuditEntry>;
   /** Newest first. */
   list(options?: { limit?: number }): Promise<AuditEntry[]>;
+  /**
+   * Filtered, paginated read, newest first (`at desc, id desc`, a stable
+   * order). `total` counts all matches regardless of `limit`/`offset`.
+   */
+  query(query: AuditQuery): Promise<{ items: AuditEntry[]; total: number }>;
+  /**
+   * Retention only: deletes at most `limit` entries older than `cutoff`
+   * (strictly before), oldest first, and returns how many were removed.
+   * Never exposed over HTTP.
+   */
+  deleteOlderThan(cutoff: Date, limit?: number): Promise<number>;
 }
 
 export type JobStatus = 'pending' | 'running' | 'completed' | 'failed';
