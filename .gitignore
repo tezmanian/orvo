@@ -1,0 +1,24 @@
+node_modules/
+dist/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Go
+services/executor/bin/
+
+# Local environment and secrets - never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+data/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json

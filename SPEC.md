@@ -1,0 +1,85 @@
+# Orvo - Product specification
+
+Orvo is a self-hosted, plugin-based management UI for a **homelab**. One web
+interface to operate Proxmox, Docker, Kubernetes and the services around them
+(Tailscale, WireGuard, UniFi, ...), and to combine them - for example "add this
+LXC container to my tailnet".
+
+This file describes _what_ Orvo does. _How_ it is built is in
+[ARCHITECTURE.md](ARCHITECTURE.md); individual decisions are in
+[docs/decisions](docs/decisions).
+
+## Audience and environment
+
+- A homelab owner (one admin, optionally a few family members or friends with
+  limited roles).
+- Runs on one machine in the home network (LXC, VM or Docker host), reachable
+  only from the LAN or a VPN such as Tailscale.
+- Manages a handful to a few dozen hosts. Scale beyond ~50 hosts is a non-goal
+  for now.
+
+## Goals
+
+1. **One place for daily operations**: see the state of all systems, start/stop
+   things, read logs, open a console.
+2. **Everything is a plugin**: Docker, Proxmox, Kubernetes, Tailscale,
+   WireGuard, UniFi, ... are plugins. The core knows no vendor.
+3. **Plugins work together** through capabilities (see
+   [ADR 0003](docs/decisions/0003-plugin-model.md)): a network plugin can act on
+   any workload that offers the needed capability, without knowing whether it is
+   a Docker container or a Proxmox LXC.
+4. **Safe by default**: the tool effectively has root on the whole homelab, so
+   security is a feature, not an afterthought (see below).
+5. **Link out instead of rebuilding everything**: rarely used features link to
+   the native UI (Proxmox, UniFi, ...) rather than being reimplemented.
+
+## Non-goals (for now)
+
+- Multi-tenant hosting, billing, customer self-service.
+- Replacing Proxmox, Kubernetes or the UniFi controller. Orvo drives them
+  through their APIs.
+- Exposure to the public internet.
+- High availability of Orvo itself.
+
+## Planned plugins (roadmap order)
+
+| Plugin     | First scope                                                                |
+| ---------- | -------------------------------------------------------------------------- |
+| Docker     | Hosts, containers, start/stop/restart, logs, (later) compose stacks        |
+| Proxmox VE | Nodes, VMs, LXC, power actions, (later) create from template, snapshots    |
+| Tailscale  | Devices, auth keys, "join tailnet" action for LXC and Docker workloads     |
+| UniFi      | Sites, devices, clients, device restart                                    |
+| Kubernetes | Clusters (existing kubeconfig), namespaces, workloads, logs, scale/restart |
+| WireGuard  | Interfaces and peers on hosts with the Orvo host agent                     |
+
+## Security baseline
+
+These rules apply to every feature and every plugin:
+
+- **Not internet-facing.** Services bind to localhost or the LAN; remote access
+  is via VPN.
+- **Authentication is mandatory**, with a second factor (TOTP or passkey) for
+  the admin. No anonymous read access.
+- **Credentials live only in the executor** (Proxmox tokens, Docker socket,
+  kubeconfigs, API keys), encrypted at rest. Web UI and API never see them.
+- **Explicit actions only.** No generic "run any command" endpoint, neither in
+  the API nor in the executor.
+- **Destructive actions need confirmation** (UI dialog) and are re-checked by
+  the executor.
+- **Everything that changes state is audited** (who, what, target, result).
+- **Least privilege** for all upstream credentials (scoped Proxmox API tokens,
+  Kubernetes RBAC roles, read-only UniFi users where possible).
+- **Plugins are isolated** and only get the permissions their manifest declares
+  and the admin approved.
+
+## Glossary
+
+- **Core**: web UI + API + plugin host. Vendor-neutral.
+- **Executor**: Go service that holds credentials and performs actions.
+- **Host agent**: (later) small Go program on a host for things that have no
+  API, e.g. WireGuard configuration.
+- **Resource**: something a plugin manages, e.g. `docker.container`,
+  `proxmox.lxc`.
+- **Capability**: something a plugin can do with a resource, e.g.
+  `container.exec`. Other plugins can require capabilities.
+- **Action**: a user-visible operation, e.g. "Add to Tailscale".
