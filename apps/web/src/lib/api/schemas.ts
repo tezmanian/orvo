@@ -68,3 +68,70 @@ export const loginInputSchema = z.object({
   totpCode: totpCodeSchema.optional(),
 });
 export type LoginInput = z.infer<typeof loginInputSchema>;
+
+/*
+ * Credentials (apps/api/src/credentials/dto.ts). The API is write-only: no
+ * response ever contains a secret, and unknown fields are stripped here too.
+ */
+
+export const CREDENTIAL_TYPES = [
+  'proxmox.token',
+  'docker.endpoint',
+  'unifi.login',
+  'tailscale.apikey',
+  'kubeconfig',
+] as const;
+export type CredentialType = (typeof CREDENTIAL_TYPES)[number];
+
+const KIB = 1024;
+/** Same limits as the API and the executor: 96 KiB for kubeconfigs, 8 KiB otherwise. */
+export const KUBECONFIG_MAX_BYTES = 96 * KIB;
+export const DEFAULT_SECRET_MAX_BYTES = 8 * KIB;
+
+/** Same pattern as the API's `NAME_PATTERN` (executor `credstore.NameRE`). */
+export const CREDENTIAL_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
+
+export const credentialMetadataSchema = z.object({
+  id: z.string().min(1),
+  type: z.string().min(1),
+  name: z.string().min(1),
+  created: z.string(),
+  updated: z.string(),
+});
+export type CredentialMetadata = z.infer<typeof credentialMetadataSchema>;
+
+export const credentialListResponseSchema = z.object({
+  entries: z.array(credentialMetadataSchema),
+});
+
+export const credentialDeleteResponseSchema = z.object({ deleted: z.literal(true) });
+
+function byteLength(value: string): number {
+  return new TextEncoder().encode(value).length;
+}
+
+export const credentialTypeSchema = z.enum(CREDENTIAL_TYPES);
+
+export const createCredentialInputSchema = z
+  .object({
+    type: credentialTypeSchema,
+    name: z.string().trim().min(1, 'Enter a name').regex(CREDENTIAL_NAME_PATTERN, 'Invalid name'),
+    secret: z.string().min(1, 'Enter the secret'),
+  })
+  .superRefine((value, ctx) => {
+    const limit = value.type === 'kubeconfig' ? KUBECONFIG_MAX_BYTES : DEFAULT_SECRET_MAX_BYTES;
+    if (byteLength(value.secret) > limit) {
+      ctx.addIssue({ code: 'custom', path: ['secret'], message: 'The secret is too large' });
+    }
+  });
+export type CreateCredentialInput = z.infer<typeof createCredentialInputSchema>;
+
+/** The type of an existing entry is not known here; the API/executor enforce the exact limit. */
+export const replaceCredentialInputSchema = z
+  .object({ secret: z.string().min(1, 'Enter the secret') })
+  .superRefine((value, ctx) => {
+    if (byteLength(value.secret) > KUBECONFIG_MAX_BYTES) {
+      ctx.addIssue({ code: 'custom', path: ['secret'], message: 'The secret is too large' });
+    }
+  });
+export type ReplaceCredentialInput = z.infer<typeof replaceCredentialInputSchema>;
