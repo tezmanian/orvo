@@ -39,8 +39,8 @@ func handleConfirmation(d *action.Dispatcher) http.HandlerFunc {
 	}
 }
 
-// handleAction executes one registered action (POST /actions). It is the only
-// execution endpoint.
+// handleAction executes one registered non-streaming action (POST /actions).
+// Streaming actions use POST /actions/stream (see stream.go).
 func handleAction(d *action.Dispatcher) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx := audit.WithRequestID(r.Context(), audit.NewRequestID())

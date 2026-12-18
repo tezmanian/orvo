@@ -72,33 +72,11 @@ func (d *Dispatcher) Execute(ctx context.Context, env Envelope) (any, error) {
 }
 
 func (d *Dispatcher) execute(ctx context.Context, env Envelope, entry *audit.Entry) (any, error) {
-	role, err := env.Validate()
+	spec, call, err := d.authorise(env, entry, false)
 	if err != nil {
 		return nil, err
 	}
-	spec, ok := d.registry.Lookup(env.Action)
-	if !ok {
-		return nil, newError(CodeUnknownAction, "unknown action")
-	}
-	entry.Destructive = spec.Destructive
-	if !role.AtLeast(spec.MinRole) {
-		return nil, newError(CodeForbidden, "insufficient role")
-	}
-	params, err := spec.Schema.Validate(env.Params)
-	if err != nil {
-		return nil, err
-	}
-	if spec.Destructive {
-		// Only now is the token consumed, so a request that fails the role
-		// or params check does not burn a valid token.
-		if env.ConfirmationToken == "" {
-			return nil, newError(CodeConfirmationRequired, "confirmation required")
-		}
-		if err := d.confirms.Consume(env.ConfirmationToken, env.User, env.Action, env.Target); err != nil {
-			return nil, &Error{Code: CodeConfirmationInvalid, Message: "confirmation token invalid or expired", Reason: reasonOf(err)}
-		}
-	}
-	res, err := spec.Handler(ctx, Call{User: env.User, Role: role, Target: env.Target, Params: params})
+	res, err := spec.Handler(ctx, call)
 	if err != nil {
 		var te *Error
 		if errors.As(err, &te) {
@@ -107,6 +85,46 @@ func (d *Dispatcher) execute(ctx context.Context, env Envelope, entry *audit.Ent
 		return nil, &Error{Code: CodeInternal, Message: "internal error", Reason: "handler failed"}
 	}
 	return res, nil
+}
+
+// authorise runs every check before a handler: envelope, lookup, role,
+// params and (destructive only) the confirmation token. Streaming and
+// non-streaming actions share it, so the order cannot diverge. stream says
+// which endpoint was called; an action of the other kind is rejected.
+func (d *Dispatcher) authorise(env Envelope, entry *audit.Entry, stream bool) (Spec, Call, error) {
+	role, err := env.Validate()
+	if err != nil {
+		return Spec{}, Call{}, err
+	}
+	spec, ok := d.registry.Lookup(env.Action)
+	if !ok {
+		return Spec{}, Call{}, newError(CodeUnknownAction, "unknown action")
+	}
+	entry.Destructive = spec.Destructive
+	if (spec.StreamHandler != nil) != stream {
+		if stream {
+			return Spec{}, Call{}, newError(CodeInvalidRequest, "action is not a streaming action")
+		}
+		return Spec{}, Call{}, newError(CodeInvalidRequest, "streaming action: use the stream endpoint")
+	}
+	if !role.AtLeast(spec.MinRole) {
+		return Spec{}, Call{}, newError(CodeForbidden, "insufficient role")
+	}
+	params, err := spec.Schema.Validate(env.Params)
+	if err != nil {
+		return Spec{}, Call{}, err
+	}
+	if spec.Destructive {
+		// Only now is the token consumed, so a request that fails the role
+		// or params check does not burn a valid token.
+		if env.ConfirmationToken == "" {
+			return Spec{}, Call{}, newError(CodeConfirmationRequired, "confirmation required")
+		}
+		if err := d.confirms.Consume(env.ConfirmationToken, env.User, env.Action, env.Target); err != nil {
+			return Spec{}, Call{}, &Error{Code: CodeConfirmationInvalid, Message: "confirmation token invalid or expired", Reason: reasonOf(err)}
+		}
+	}
+	return spec, Call{User: env.User, Role: role, Target: env.Target, Params: params}, nil
 }
 
 func reasonOf(err error) string {

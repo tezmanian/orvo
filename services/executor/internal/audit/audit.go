@@ -25,6 +25,8 @@ const (
 const (
 	EventAction       = "action"
 	EventConfirmation = "confirmation"
+	EventStreamStart  = "stream_start"
+	EventStreamEnd    = "stream_end"
 )
 
 // Entry is one log record.
@@ -42,6 +44,11 @@ type Entry struct {
 	// caller.
 	Reason   string
 	Duration time.Duration
+
+	// Bytes and EndReason describe a finished stream (EventStreamEnd). They
+	// are metadata only; streamed content is never logged.
+	Bytes     int64
+	EndReason string
 }
 
 // Logger writes entries through slog.
@@ -97,6 +104,12 @@ func (a *Logger) Log(ctx context.Context, e Entry) {
 	}
 	if e.ErrorCode != "" {
 		attrs = append(attrs, slog.String("error_code", e.ErrorCode))
+	}
+	if e.Event == EventStreamEnd {
+		attrs = append(attrs, slog.Int64("bytes", e.Bytes))
+	}
+	if e.EndReason != "" {
+		attrs = append(attrs, slog.String("end_reason", e.EndReason))
 	}
 	if e.Reason != "" {
 		attrs = append(attrs, slog.String("reason", e.Reason))

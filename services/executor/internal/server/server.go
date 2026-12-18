@@ -40,6 +40,7 @@ func New(revoker Revoker, dispatcher *action.Dispatcher, logger *slog.Logger) ht
 	if dispatcher != nil {
 		mux.HandleFunc("POST /confirmations", handleConfirmation(dispatcher))
 		mux.HandleFunc("POST /actions", handleAction(dispatcher))
+		mux.HandleFunc("POST /actions/stream", handleStream(dispatcher, streamWriteTimeout))
 	}
 	return identityMiddleware(revoker, logger, mux)
 }

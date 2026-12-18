@@ -29,6 +29,11 @@ type Spec struct {
 	Destructive bool
 	Schema      Schema
 	Handler     Handler
+
+	// StreamHandler is set instead of Handler for streaming actions. They run
+	// through Dispatcher.OpenStream (POST /actions/stream) and never through
+	// Execute.
+	StreamHandler StreamHandler
 }
 
 var nameRE = regexp.MustCompile(`^[a-z][a-z0-9]*\.[a-z][a-z0-9]*\.[a-z][a-z0-9]*$`)
@@ -73,8 +78,8 @@ func (r *Registry) Register(s Spec) error {
 	if !s.MinRole.Valid() {
 		return fmt.Errorf("action %q: invalid minimum role", s.Name)
 	}
-	if s.Handler == nil {
-		return fmt.Errorf("action %q: handler required", s.Name)
+	if (s.Handler == nil) == (s.StreamHandler == nil) {
+		return fmt.Errorf("action %q: exactly one of Handler and StreamHandler required", s.Name)
 	}
 	if err := s.Schema.check(); err != nil {
 		return fmt.Errorf("action %q: %w", s.Name, err)
