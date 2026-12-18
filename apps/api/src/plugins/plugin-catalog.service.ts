@@ -23,7 +23,7 @@ import {
   type PluginUpsert,
 } from '../db/repositories/types.js';
 
-/** The manifest lives at `<plugin directory>/manifest.json` (not specified by the SDK or ADR 0003; see ADR 0013). */
+/** The manifest lives at `<plugin directory>/manifest.json`. */
 export const MANIFEST_FILE = 'manifest.json';
 /** Upper bound for the manifest file; larger files are rejected unread. */
 export const MAX_MANIFEST_BYTES = 256 * 1024;
