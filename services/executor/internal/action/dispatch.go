@@ -84,7 +84,11 @@ func (d *Dispatcher) execute(ctx context.Context, env Envelope, entry *audit.Ent
 	if !role.AtLeast(spec.MinRole) {
 		return nil, newError(CodeForbidden, "insufficient role")
 	}
-	params, err := spec.Schema.Validate(env.Params)
+	limit := MaxParamsBytes
+	if spec.MaxParamsBytes > 0 {
+		limit = spec.MaxParamsBytes
+	}
+	params, err := spec.Schema.ValidateLimit(env.Params, limit)
 	if err != nil {
 		return nil, err
 	}

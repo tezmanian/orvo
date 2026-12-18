@@ -9,8 +9,12 @@ import (
 	"unicode/utf8"
 )
 
-// MaxParamsBytes limits the size of the params object.
+// MaxParamsBytes is the default limit for the size of the params object.
 const MaxParamsBytes = 16 << 10
+
+// MaxParamsBytesCeiling is the largest limit an action may opt in to with
+// Spec.MaxParamsBytes.
+const MaxParamsBytesCeiling = 128 << 10
 
 // FieldType is the type of a parameter.
 type FieldType int
@@ -33,6 +37,10 @@ type Field struct {
 	// String: MaxLen is required, MinLen and Pattern optional.
 	MinLen, MaxLen int
 	Pattern        *regexp.Regexp
+
+	// Multiline (String only) additionally allows line feeds, carriage
+	// returns and tabs. All other control characters stay forbidden.
+	Multiline bool
 
 	// Int: Max must be greater than Min.
 	Min, Max int64
@@ -95,6 +103,9 @@ func (s Schema) check() error {
 		default:
 			return fmt.Errorf("field %q: unknown type", f.Name)
 		}
+		if f.Multiline && f.Type != String {
+			return fmt.Errorf("field %q: multiline is only valid for strings", f.Name)
+		}
 	}
 	return nil
 }
@@ -107,7 +118,12 @@ func invalidParams(format string, a ...any) *Error {
 // fields, wrong types and out-of-range values are rejected. Error messages
 // never echo parameter values.
 func (s Schema) Validate(raw json.RawMessage) (Params, error) {
-	if len(raw) > MaxParamsBytes {
+	return s.ValidateLimit(raw, MaxParamsBytes)
+}
+
+// ValidateLimit is Validate with an explicit limit for the size of raw.
+func (s Schema) ValidateLimit(raw json.RawMessage, limit int) (Params, error) {
+	if len(raw) > limit {
 		return nil, invalidParams("params too large")
 	}
 	trimmed := bytes.TrimSpace(raw)
@@ -165,6 +181,9 @@ func (f Field) decode(v json.RawMessage) (any, error) {
 			return nil, invalidParams("parameter %q is not valid UTF-8", f.Name)
 		}
 		for _, r := range str {
+			if f.Multiline && f.Type == String && (r == '\n' || r == '\r' || r == '\t') {
+				continue
+			}
 			if r < 0x20 || r == 0x7f {
 				return nil, invalidParams("parameter %q contains control characters", f.Name)
 			}
