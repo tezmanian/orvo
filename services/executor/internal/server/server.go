@@ -17,6 +17,8 @@ import (
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/tezmanian/orvo/services/executor/internal/action"
 )
 
 // Version is set at build time via -ldflags "-X .../server.Version=...".
@@ -30,10 +32,15 @@ type healthResponse struct {
 
 // New returns the executor's HTTP handler. Every request must carry a verified
 // client certificate that is not revoked; the client identity is available to
-// handlers through identity.FromContext.
-func New(revoker Revoker, logger *slog.Logger) http.Handler {
+// handlers through identity.FromContext. dispatcher may be nil (no action
+// endpoints).
+func New(revoker Revoker, dispatcher *action.Dispatcher, logger *slog.Logger) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handleHealth)
+	if dispatcher != nil {
+		mux.HandleFunc("POST /confirmations", handleConfirmation(dispatcher))
+		mux.HandleFunc("POST /actions", handleAction(dispatcher))
+	}
 	return identityMiddleware(revoker, logger, mux)
 }
 
