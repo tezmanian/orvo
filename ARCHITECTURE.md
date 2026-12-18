@@ -27,6 +27,24 @@ reasoning are in [docs/decisions](docs/decisions).
 | `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). Added by tickets.               |
 | `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs. |
 
+### Web app shell
+
+- **Single origin**: `next.config.ts` rewrites `/api/*` to `ORVO_API_URL`
+  (server-side variable, default `http://127.0.0.1:4000`). The browser only uses
+  relative URLs; `Origin` and `Cookie` are passed through, so the API's origin
+  check works as long as `ORVO_WEB_ORIGIN` equals the browser origin.
+- **API client** (`src/lib/api`): fetch wrapper (`client.ts`) that sends
+  `x-csrf-token` on state-changing methods, keeps the token in memory only,
+  reloads it once via `/auth/me` after a `csrf_rejected`, maps failures to typed
+  errors (`errors.ts`) and validates every response with zod (`schemas.ts`).
+  `auth.ts` wraps the `/auth/*` endpoints.
+- **Route protection**: pure logic in `src/lib/route-protection.ts`. `src/proxy.ts`
+  only checks that the session cookie exists (convenience); the real check is
+  `GET /api/auth/me` from the server components (`(app)/layout.tsx`, login and
+  setup pages). Users with pending TOTP enrolment are sent to `/setup`.
+- **UI**: shadcn/ui components in `src/components/ui`, dark theme by default,
+  sidebar built from `coreNavigation` (passed as props so plugins can extend it).
+
 ## Trust boundaries
 
 1. **Browser → web/api**: session cookie (httpOnly, SameSite=strict), CSRF
