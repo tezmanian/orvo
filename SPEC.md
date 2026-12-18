@@ -92,7 +92,8 @@ These rules apply to every feature and every plugin:
   stopped and restarted (`operator`). Stop and restart need a one-time
   confirmation token from `POST .../:id/confirmations`, sent in the body; all
   mutating calls are audited without the token (ARCHITECTURE.md, "Docker REST
-  API").
+  API"). Container logs can be followed live as Server-Sent Events (`viewer`;
+  ARCHITECTURE.md, "Container log stream (SSE)").
 - **Explicit actions only.** No generic "run any command" endpoint, neither in
   the API nor in the executor.
 - **Destructive actions need confirmation** (UI dialog). The executor re-checks
