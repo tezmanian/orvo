@@ -66,9 +66,12 @@ These rules apply to every feature and every plugin:
   kubeconfigs, API keys), encrypted at rest. Web UI and API never see them.
 - **Explicit actions only.** No generic "run any command" endpoint, neither in
   the API nor in the executor.
-- **Destructive actions need confirmation** (UI dialog) and are re-checked by
-  the executor.
-- **Everything that changes state is audited** (who, what, target, result).
+- **Destructive actions need confirmation** (UI dialog). The executor re-checks
+  role and a short-lived (60 s), single-use confirmation token bound to user,
+  action and target (ARCHITECTURE.md, "Action registry").
+- **Everything that changes state is audited** (who, what, target, result),
+  including denials and issued confirmation tokens; the executor keeps its own
+  action log without parameter values or secrets.
 - **Least privilege** for all upstream credentials (scoped Proxmox API tokens,
   Kubernetes RBAC roles, read-only UniFi users where possible).
 - **Fail-fast configuration.** The API validates all environment variables at
