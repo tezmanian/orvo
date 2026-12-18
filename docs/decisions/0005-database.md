@@ -51,3 +51,36 @@ possible later without rewriting features.
   fallback driver.
 - Adding PostgreSQL later means: second schema file, migrations, a driver, and
   running the contract tests in CI against both - no feature changes.
+
+## Nachtrag 2026-12-18 (Aufgabe API: database layer with Drizzle ORM and migrations)
+
+Der Operator hat bei der Freigabe des Plans Folgendes festgelegt:
+
+1. `drizzle-orm/node-sqlite` gibt es nur in der 1.0-Linie. `drizzle-orm` und
+   `drizzle-kit` werden exakt auf den neuesten 1.0-Release-Candidate
+   (`1.0.0-rc.N`, keine Beta, kein getaggter Preview-Build) gepinnt, der
+   `minimumReleaseAge` (3 Tage) erfüllt. Alle Drizzle-Imports bleiben in
+   `apps/api/src/db`, damit der Treiber austauschbar bleibt (Fallback siehe
+   oben).
+2. `drizzle-kit` zieht `esbuild` nach, das ein postinstall-Skript hat. Es wird
+   nicht erlaubt: `esbuild: false` in `allowBuilds` (das vorgebaute Binary
+   kommt über optionale Abhängigkeiten). `drizzle-kit` ist nur
+   devDependency.
+3. Umfang aus dem GitHub-Issue #4: zusätzlich die Tabelle `jobs` und ein
+   `JobQueue`-Interface mit SQLite-Implementierung (einreihen, nächsten
+   fälligen Job beanspruchen, abschließen, fehlschlagen mit Retry/Backoff),
+   abgedeckt durch Contract-Tests. Noch keine Worker-Schleife über das
+   hinaus, was die Tests brauchen.
+4. Migrationen laufen beim API-Start automatisch und idempotent (Homelab: kein
+   zusätzlicher Schritt); der Migrationsordner wird relativ zum Paket
+   aufgelöst, nicht zum cwd. `db:migrate` bleibt als Skript für den manuellen
+   Gebrauch.
+5. `/api/health` liefert HTTP 503 mit
+   `{status:"error", service:"api", db:"error"}`, wenn die Datenbankprüfung
+   fehlschlägt, sonst 200 mit `db:"ok"`, damit Container-Healthchecks
+   funktionieren. Das wird dokumentiert.
+6. Die Datenbankdatei wird mit Modus 0600 angelegt; Werte von `DATABASE_URL`
+   werden nie in Fehlermeldungen ausgegeben (ADR 0007).
+7. Kein neuer Decision Record nötig; falls doch einer angelegt wird, die
+   nächste freie Nummer (0009), auf Englisch, mit Eintrag in
+   `docs/decisions/README.md`.

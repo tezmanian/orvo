@@ -1,14 +1,24 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import { type DbStatus, DbHealth } from '../db/db-health.js';
 
 export interface HealthStatus {
-  status: 'ok';
+  status: 'ok' | 'error';
   service: 'api';
+  db: DbStatus;
 }
 
 @Controller('health')
 export class HealthController {
+  constructor(private readonly dbHealth: DbHealth) {}
+
+  /** 200 with `db: "ok"`, otherwise 503 (so container health checks fail). */
   @Get()
   check(): HealthStatus {
-    return { status: 'ok', service: 'api' };
+    const db = this.dbHealth.check();
+    if (db !== 'ok') {
+      const body: HealthStatus = { status: 'error', service: 'api', db: 'error' };
+      throw new ServiceUnavailableException(body);
+    }
+    return { status: 'ok', service: 'api', db: 'ok' };
   }
 }
