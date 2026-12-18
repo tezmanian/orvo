@@ -24,11 +24,45 @@ describe('loadConfig', () => {
       dataDir: '/repo/data',
       databaseUrl: 'file:/repo/data/orvo.db',
       webOrigin: 'http://127.0.0.1:3000',
+      cookieSecure: true,
+      sessionIdleMs: 30 * 60_000,
+      sessionMaxMs: 12 * 3_600_000,
+      setupTokenTtlMs: 60 * 60_000,
       executorUrl: 'https://127.0.0.1:4100',
       executorClientCert: '/repo/data/executor-client/api-client.crt',
       executorClientKey: '/repo/data/executor-client/api-client.key',
       executorCaCert: '/repo/data/executor-client/ca.crt',
     });
+  });
+
+  it('reads cookie, session and setup token settings', () => {
+    const cfg = loadConfig(
+      {
+        ORVO_COOKIE_SECURE: 'false',
+        ORVO_SESSION_IDLE_MINUTES: '5',
+        ORVO_SESSION_MAX_HOURS: '2',
+        ORVO_SETUP_TOKEN_MINUTES: '10',
+      },
+      BASE,
+    );
+    expect(cfg.cookieSecure).toBe(false);
+    expect(cfg.sessionIdleMs).toBe(5 * 60_000);
+    expect(cfg.sessionMaxMs).toBe(2 * 3_600_000);
+    expect(cfg.setupTokenTtlMs).toBe(10 * 60_000);
+  });
+
+  it('rejects invalid cookie and timeout settings', () => {
+    const text = messages({
+      ORVO_COOKIE_SECURE: 'maybe',
+      ORVO_SESSION_IDLE_MINUTES: '0',
+      ORVO_SESSION_MAX_HOURS: 'abc',
+      ORVO_SETUP_TOKEN_MINUTES: '-3',
+    });
+    expect(text).toContain('ORVO_COOKIE_SECURE must be "true" or "false"');
+    expect(text).toContain('ORVO_SESSION_IDLE_MINUTES must be an integer');
+    expect(text).toContain('ORVO_SESSION_MAX_HOURS must be an integer');
+    expect(text).toContain('ORVO_SETUP_TOKEN_MINUTES must be an integer');
+    expect(text).not.toContain('maybe');
   });
 
   it('accepts a valid configuration', () => {

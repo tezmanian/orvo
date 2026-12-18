@@ -69,6 +69,46 @@ reasoning are in [docs/decisions](docs/decisions).
 - Credentials are **not** in the database; the executor stores them encrypted
   in its own data directory.
 
+## Authentication and authorisation
+
+Implemented in `apps/api/src/auth` (ADR 0010). Only `index.ts` is the public
+surface: `AuthModule`, `AuthGuard`, `RolesGuard`, `@Public()`, `@Roles()`, the
+`AuthenticatedUser` request type and the role helpers. Other modules must reuse
+them and never add their own guards.
+
+**Request pipeline** (global guards, in this order):
+
+1. `AuthGuard`: valid session cookie, else 401. Everything is closed by default;
+   only `@Public()` endpoints (health, `setup`, `login`) skip it.
+2. TOTP enrolment complete, else 403 `totp_enrollment_required`. Only endpoints
+   marked `@AllowPendingTotp()` (`me`, `logout`, `totp/enroll`, `totp/verify`) work before.
+3. CSRF for POST/PUT/PATCH/DELETE: header `X-CSRF-Token` and `Origin` equal to
+   `ORVO_WEB_ORIGIN`, else 403.
+4. `RolesGuard`: `@Roles(...)` with the hierarchy viewer < operator < admin
+   (`@Roles('operator')` = operator or admin). Without `@Roles()` any signed-in,
+   enrolled user may call the endpoint.
+
+**Endpoints** (`/api/auth`): `POST setup`, `POST login`, `POST logout`, `GET me`,
+`POST totp/enroll` (returns secret and otpauth URI once), `POST totp/verify`.
+All bodies are validated with zod; errors list field paths and rules, never values.
+
+**Components**: `PasswordService` (Argon2id via `@node-rs/argon2`, unknown users get
+a dummy verification), `TotpService` + `totp.ts` (RFC 6238, window +-1 step, the last
+accepted step is stored per user to reject replays atomically), `SecretBox`
+(AES-256-GCM, key file `<ORVO_DATA_DIR>/secret.key` with mode 0600, secret bound to the
+user id), `SessionService` (256-bit random token, only its SHA-256 hash is stored in
+`sessions`, idle timeout via `last_seen_at`, absolute timeout via `expires_at`, new token
+on every login), `CsrfService` (token = HMAC of the session token hash with a key derived
+from the secret key, so it is session-bound and can be re-delivered by `GET /auth/me`),
+`BootstrapService` (one-time setup token, hash kept in memory, expires, logged once),
+`InMemoryLoginThrottle` (5 free failures, then 1 s doubling up to 15 min, per user and per
+client IP; the IP is taken from the socket only, so behind a reverse proxy all clients share
+one IP), `AuthAudit` (the single place writing audit entries; `AuditService` replaces it
+in the audit ticket).
+
+**Audit**: setup, login (success/failure/rate limit), logout and TOTP enrolment write
+`audit_log` entries without passwords, codes or tokens (attempted usernames are not stored).
+
 ## Configuration
 
 `apps/api` reads its configuration from environment variables once at startup
@@ -78,7 +118,9 @@ Variables (see `.env.example`): `ORVO_API_HOST` (127.0.0.1), `ORVO_API_PORT`
 (4000), `ORVO_DATA_DIR` (./data), `DATABASE_URL` (`file:<ORVO_DATA_DIR>/orvo.db`,
 SQLite only), `ORVO_WEB_ORIGIN` (http://127.0.0.1:3000), `ORVO_EXECUTOR_URL`
 (https://127.0.0.1:4100, https only; `http://` is rejected),
-`ORVO_EXECUTOR_CLIENT_CERT`, `ORVO_EXECUTOR_CLIENT_KEY` and
+`ORVO_COOKIE_SECURE` (true; `false` only for local plain-http development),
+`ORVO_SESSION_IDLE_MINUTES` (30), `ORVO_SESSION_MAX_HOURS` (12),
+`ORVO_SETUP_TOKEN_MINUTES` (60), `ORVO_EXECUTOR_CLIENT_CERT`, `ORVO_EXECUTOR_CLIENT_KEY` and
 `ORVO_EXECUTOR_CA_CERT` (default `<ORVO_DATA_DIR>/executor-client/{api-client.crt,api-client.key,ca.crt}`). Relative paths resolve against the
 repository root. The data directory is created with mode 0700; an existing,
 more open directory only triggers a warning. Error messages never contain the

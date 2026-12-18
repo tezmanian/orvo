@@ -71,6 +71,21 @@ const databaseUrl = z.string().superRefine((value, ctx) => {
   }
 });
 
+/** Strict boolean: only "true" or "false" (case-insensitive) are accepted. */
+const booleanFlag = (name: string) =>
+  z
+    .string()
+    .transform((value) => value.trim().toLowerCase())
+    .pipe(z.enum(['true', 'false'], { error: `${name} must be "true" or "false"` }))
+    .transform((value) => value === 'true');
+
+const positiveInt = (name: string, max: number) =>
+  z.coerce
+    .number({ error: `${name} must be an integer between 1 and ${max}` })
+    .int(`${name} must be an integer between 1 and ${max}`)
+    .min(1, `${name} must be an integer between 1 and ${max}`)
+    .max(max, `${name} must be an integer between 1 and ${max}`);
+
 export const envSchema = z.object({
   ORVO_API_HOST: z.string().min(1, 'ORVO_API_HOST must not be empty').default('127.0.0.1'),
   ORVO_API_PORT: z.coerce
@@ -82,6 +97,11 @@ export const envSchema = z.object({
   ORVO_DATA_DIR: z.string().min(1, 'ORVO_DATA_DIR must not be empty').default('./data'),
   DATABASE_URL: databaseUrl.optional(),
   ORVO_WEB_ORIGIN: webOrigin.default('http://127.0.0.1:3000'),
+  /** Set to "false" only for local plain-http development. */
+  ORVO_COOKIE_SECURE: booleanFlag('ORVO_COOKIE_SECURE').default(true),
+  ORVO_SESSION_IDLE_MINUTES: positiveInt('ORVO_SESSION_IDLE_MINUTES', 10_080).default(30),
+  ORVO_SESSION_MAX_HOURS: positiveInt('ORVO_SESSION_MAX_HOURS', 720).default(12),
+  ORVO_SETUP_TOKEN_MINUTES: positiveInt('ORVO_SETUP_TOKEN_MINUTES', 1_440).default(60),
   ORVO_EXECUTOR_URL: executorUrl.default(EXECUTOR_DEFAULT_URL),
   ORVO_EXECUTOR_CLIENT_CERT: z.string().min(1).optional(),
   ORVO_EXECUTOR_CLIENT_KEY: z.string().min(1).optional(),

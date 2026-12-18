@@ -121,6 +121,10 @@ function writeFiles(files: { cert: string; key: string; ca: string }): AppConfig
     dataDir: dir,
     databaseUrl: `file:${dir}/orvo.db`,
     webOrigin: 'http://127.0.0.1:3000',
+    cookieSecure: true,
+    sessionIdleMs: 30 * 60_000,
+    sessionMaxMs: 12 * 3_600_000,
+    setupTokenTtlMs: 60 * 60_000,
     executorUrl: 'https://127.0.0.1:1',
     ...paths,
   };

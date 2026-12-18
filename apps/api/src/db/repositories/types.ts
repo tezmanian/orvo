@@ -11,6 +11,11 @@ export interface User {
   passwordHash: string;
   role: string;
   disabled: boolean;
+  /** Encrypted TOTP secret (see `SecretBox`); null until enrolment started. */
+  totpSecretEnc: string | null;
+  totpEnabled: boolean;
+  /** Last accepted TOTP time step; null if none yet. */
+  totpLastStep: number | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -27,6 +32,27 @@ export interface UserRepository {
   findById(id: string): Promise<User | undefined>;
   findByUsername(username: string): Promise<User | undefined>;
   count(): Promise<number>;
+  /**
+   * Atomically creates the user only if no user exists yet (first-start
+   * bootstrap). Returns undefined if a user already exists.
+   */
+  createIfEmpty(user: NewUser, now?: Date): Promise<User | undefined>;
+  /**
+   * Stores the encrypted TOTP secret of a user whose TOTP is not yet enabled
+   * (replaces an earlier pending secret). False if the user is unknown or
+   * TOTP is already enabled.
+   */
+  setPendingTotpSecret(id: string, secretEnc: string, now?: Date): Promise<boolean>;
+  /**
+   * Enables TOTP after a verified code at `step`. Only works while a pending
+   * secret exists and TOTP is not enabled yet.
+   */
+  enableTotp(id: string, step: number, now?: Date): Promise<boolean>;
+  /**
+   * Replay protection: records `step` as used only if it is greater than the
+   * last accepted step. Returns false if the step was already used (atomic).
+   */
+  consumeTotpStep(id: string, step: number, now?: Date): Promise<boolean>;
   setDisabled(id: string, disabled: boolean, now?: Date): Promise<boolean>;
   /** Deletes the user; their sessions are removed by the foreign key cascade. */
   delete(id: string): Promise<boolean>;

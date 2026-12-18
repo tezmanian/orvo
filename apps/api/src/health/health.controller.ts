@@ -1,4 +1,5 @@
 import { Controller, Get, ServiceUnavailableException } from '@nestjs/common';
+import { Public } from '../auth/decorators.js';
 import { type DbStatus, DbHealth } from '../db/db-health.js';
 
 export interface HealthStatus {
@@ -7,6 +8,7 @@ export interface HealthStatus {
   db: DbStatus;
 }
 
+@Public()
 @Controller('health')
 export class HealthController {
   constructor(private readonly dbHealth: DbHealth) {}

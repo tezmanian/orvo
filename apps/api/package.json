@@ -17,6 +17,7 @@
     "@nestjs/common": "^12.0.0",
     "@nestjs/core": "^12.0.0",
     "@nestjs/platform-express": "^12.0.0",
+    "@node-rs/argon2": "^2.2.2",
     "@orvo/plugin-sdk": "workspace:*",
     "drizzle-orm": "1.0.0-rc.6",
     "reflect-metadata": "^0.2.2",
