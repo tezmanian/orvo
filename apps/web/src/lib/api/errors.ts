@@ -87,3 +87,32 @@ export function describeError(error: unknown): string {
   }
   return 'Something went wrong.';
 }
+
+const CREDENTIAL_STATUS_MESSAGES: Record<number, string> = {
+  403: 'You are not allowed to manage credentials.',
+  404: 'The credential no longer exists. Reload the list.',
+  409: 'A credential with this name already exists, or the entry changed. Reload and try again.',
+  502: 'The executor could not process the request. Nothing was changed; try again.',
+  504: 'The executor did not answer in time. Reload the list to check the result.',
+};
+
+/**
+ * Like `describeError`, with fixed texts for the credential endpoints. Never
+ * echoes request data or server messages (they could contain a secret).
+ */
+export function describeCredentialError(error: unknown): string {
+  if (
+    error instanceof ApiError &&
+    !(error instanceof RateLimitedError) &&
+    !(error instanceof UnauthenticatedError)
+  ) {
+    const message = CREDENTIAL_STATUS_MESSAGES[error.status];
+    if (message !== undefined) {
+      return message;
+    }
+    if (error.code === 'confirmation_required') {
+      return 'The deletion was not confirmed. Start again.';
+    }
+  }
+  return describeError(error);
+}

@@ -83,7 +83,10 @@ These rules apply to every feature and every plugin:
   (ARCHITECTURE.md, "Credential store"). Admins manage them through
   `/api/credentials` (list, create, replace, delete with explicit
   `{confirm: true}`); responses contain metadata only and every change is
-  audited without the secret.
+  audited without the secret. The web UI offers this under Settings > Credentials
+  (list of metadata, add, replace secret, delete behind a confirmation dialog);
+  secret fields are never pre-filled, stored or logged and are cleared after
+  submit.
 - **Explicit actions only.** No generic "run any command" endpoint, neither in
   the API nor in the executor.
 - **Destructive actions need confirmation** (UI dialog). The executor re-checks
