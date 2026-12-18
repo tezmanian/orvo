@@ -1,45 +1,92 @@
-// Command executor runs the Orvo executor service.
+// Command executor runs the Orvo executor service and manages its local PKI.
+//
+//	executor init           create CA, server and API client certificates
+//	executor rotate-client  issue a new API client certificate, revoke the old
+//	executor serve          run the HTTPS server (default)
 package main
 
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/server"
 )
 
 func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	cmd := "serve"
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cmd, args = args[0], args[1:]
+	}
+	switch cmd {
+	case "init":
+		return runInit(args, stdout, stderr)
+	case "rotate-client":
+		return runRotateClient(args, stdout, stderr)
+	case "serve":
+		return runServe(args, stderr)
+	default:
+		fmt.Fprintf(stderr, "unknown command %q; use init, rotate-client or serve\n", cmd)
+		return 2
+	}
+}
+
+func runServe(args []string, stderr io.Writer) int {
+	fs, dataDir := newFlagSet("serve", stderr)
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
 
-	// Localhost only until mTLS between API and executor exists (see tickets).
+	// Localhost only by default; exposing the executor to the LAN is an
+	// explicit configuration choice.
 	addr := os.Getenv("ORVO_EXECUTOR_ADDR")
 	if addr == "" {
 		addr = "127.0.0.1:4100"
 	}
 
-	srv := server.NewHTTPServer(addr)
+	tlsConfig, revoker, err := server.LoadTLSConfig(pki.PKIDir(*dataDir))
+	if err != nil {
+		// No plain-HTTP fallback: without a valid PKI the executor does not start.
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	srv := server.NewHTTPServer(addr, server.New(revoker, logger), tlsConfig)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	failed := make(chan error, 1)
 	go func() {
-		logger.Info("executor listening", "addr", addr, "version", server.Version)
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			logger.Error("executor stopped", "err", err)
-			os.Exit(1)
+		logger.Info("executor listening (mTLS, TLS 1.3)", "addr", addr, "version", server.Version)
+		if err := srv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			failed <- err
 		}
 	}()
 
-	<-ctx.Done()
+	select {
+	case err := <-failed:
+		logger.Error("executor stopped", "err", err)
+		return 1
+	case <-ctx.Done():
+	}
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("shutdown failed", "err", err)
 	}
+	return 0
 }
