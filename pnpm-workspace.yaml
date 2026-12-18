@@ -1,0 +1,17 @@
+packages:
+  - apps/*
+  - packages/*
+  - plugins/*
+
+# Supply-chain hardening (see docs/decisions/0004-supply-chain.md).
+# Do not install package versions younger than 3 days (value in minutes).
+minimumReleaseAge: 4320
+
+# Lifecycle scripts (preinstall/postinstall) of dependencies never run unless a
+# package is explicitly allowed here. Every `true` entry needs a reason in a PR.
+# With strictDepBuilds, a new dependency that wants to run a build script makes
+# the install fail until it is listed here.
+strictDepBuilds: true
+allowBuilds:
+  # Only a postinstall check for its native binary; prebuilt optional deps work without it.
+  '@swc/core': false

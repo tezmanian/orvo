@@ -1,0 +1,14 @@
+# Decision records
+
+Short records of decisions that shape the project. Agents and humans follow
+them; changing one requires a new record or an addendum (never silent edits).
+
+Format: `NNNN-short-title.md` with the sections Status, Context, Decision,
+Consequences.
+
+| No.  | Title                                                                | Status   |
+| ---- | -------------------------------------------------------------------- | -------- |
+| 0001 | [Tech stack](0001-tech-stack.md)                                     | Accepted |
+| 0002 | [Executor holds all credentials](0002-executor-holds-credentials.md) | Accepted |
+| 0003 | [Plugin model with capabilities](0003-plugin-model.md)               | Proposed |
+| 0004 | [Supply-chain hardening](0004-supply-chain.md)                       | Accepted |
