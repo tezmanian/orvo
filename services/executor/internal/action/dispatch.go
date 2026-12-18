@@ -44,7 +44,7 @@ func (d *Dispatcher) record(ctx context.Context, e audit.Entry, start time.Time,
 			e.Reason = te.Reason
 		}
 		e.Outcome = audit.OutcomeDenied
-		if CodeOf(err) == CodeInternal {
+		if CodeOf(err) == CodeInternal || IsUpstreamFailure(CodeOf(err)) {
 			e.Outcome = audit.OutcomeError
 		}
 	}

@@ -144,7 +144,7 @@ Enrolment of host agents is out of scope here (separate ticket).
 
 Implements ADR 0002 in `services/executor` (`internal/action`,
 `internal/confirm`, `internal/audit`). The registry is empty until integration
-tickets register their actions.
+tickets register their actions (see "Docker integration" below).
 
 **Actions.** Each action has a name (`domain.object.verb`, e.g.
 `docker.container.restart`), a minimum role, a `destructive` flag, a typed
@@ -181,7 +181,8 @@ mismatching and unknown tokens all give the same external error.
 **Errors.** JSON `{"error":{"code","message"}}`: `unknown_action` (404),
 `invalid_request` (400), `invalid_params` (422), `forbidden` (403),
 `confirmation_required` (409), `confirmation_invalid` (403),
-`internal_error` (500). The reason for a rejected token and handler error
+`not_found` (404), `upstream_unavailable` (502), `upstream_error` (502),
+`upstream_timeout` (504), `internal_error` (500). The reason for a rejected token and handler error
 details appear only in the executor log.
 
 **Action log.** One structured entry (slog, JSON) per action and per
@@ -195,6 +196,65 @@ sent by the API over mTLS. A compromised API can claim any role and obtain
 confirmation tokens itself. The role check and the token requirement protect
 against mistakes and a compromised web layer, not against a malicious API; the
 mTLS key and the fixed action set limit the damage.
+
+## Docker integration (read-only)
+
+`services/executor/internal/docker` talks to the Docker Engine API with the
+standard library only (no Docker SDK). Docker access is effectively root on the
+host, so it exists only in the executor. This ticket is **read-only**: no
+mutating Docker call exists.
+
+**Actions** (all `viewer`, not destructive; the target is the endpoint name):
+
+- `docker.host.info` (no params) -> `HostInfo`
+- `docker.container.list` (`all`: bool) -> `{containers: ContainerSummary[]}`
+- `docker.container.inspect` (`id`: container ID or name, max 128 characters,
+  `^[A-Za-z0-9][A-Za-z0-9_.-]*$`) -> `ContainerDetail`
+
+**Client.** Only `GET` to the fixed paths `/v1.41/info`, `/v1.41/containers/json`
+and `/v1.41/containers/{id}/json`; the identifier is validated by the schema and
+path-escaped. A test proves that only GET requests reach the fake daemon and
+that the sources contain no mutating method. Per-endpoint timeout (default 10 s,
+max 120 s) and a response limit of 8 MiB.
+
+**DTOs.** Responses are mapped to stable structs; raw Engine JSON never leaves
+the executor. `Config.Env`, `Cmd`, `Entrypoint` and `Args` are never mapped
+(they may contain secrets). Labels are capped (32 labels, keys 128, values 256
+bytes), as are ports, mounts and networks.
+
+**Configuration (stop-gap).** Until the credential store (#29) exists, endpoints
+come from `<data-dir>/docker.json` (override: `ORVO_EXECUTOR_DOCKER_CONFIG`).
+The credential store will replace this file. A missing file means no Docker
+actions; an invalid file stops the executor (no silent fallback). The file and
+TLS key files must not be accessible by group/others (mode 0600, checked like
+the PKI keys). Unknown fields are rejected.
+
+```json
+{
+  "endpoints": [
+    { "name": "local", "socket": "/var/run/docker.sock" },
+    {
+      "name": "nas",
+      "host": "nas.lan:2376",
+      "caCert": "/etc/orvo/nas-ca.pem",
+      "clientCert": "/etc/orvo/nas-client.pem",
+      "clientKey": "/etc/orvo/nas-client.key",
+      "timeoutSeconds": 10
+    }
+  ]
+}
+```
+
+An endpoint has exactly one transport: an absolute Unix socket path, or a TCP
+`host:port` with mutual TLS (TLS >= 1.2, certificate verification against the
+given CA, never `InsecureSkipVerify`). Plain-text TCP is not supported.
+
+**Errors.** Unknown endpoint or container: `not_found`. Socket missing, refused
+or not accessible: `upstream_unavailable` (502). Timeout: `upstream_timeout`
+(504). Other Docker errors, oversized or invalid responses: `upstream_error`
+(502). External messages are generic; socket paths, syscall errors and status
+codes appear only in the action log (`reason`). An unreachable daemon at
+start-up is not a start-up error; it is reported per action.
 
 ## Conventions
 
