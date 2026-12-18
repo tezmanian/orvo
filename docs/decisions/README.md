@@ -17,3 +17,4 @@ Consequences.
 | 0007 | [Local development and configuration](0007-local-development-and-configuration.md)                       | Accepted |
 | 0008 | [Executor serves mutual TLS only](0008-executor-mtls-only.md)                                            | Accepted |
 | 0009 | [Executor action registry, authorisation and confirmation tokens](0009-executor-action-authorisation.md) | Accepted |
+| 0010 | [Authentication: local accounts, sessions and TOTP](0010-authentication.md)                              | Accepted |
