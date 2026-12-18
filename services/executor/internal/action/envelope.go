@@ -9,7 +9,7 @@ import (
 
 // Limits for incoming bodies and fields.
 const (
-	MaxBodyBytes  = 64 << 10
+	MaxBodyBytes  = MaxParamsBytesCeiling + 4<<10
 	maxTokenBytes = 128
 	maxActionLen  = 128
 )

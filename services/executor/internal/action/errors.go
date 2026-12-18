@@ -13,10 +13,10 @@ const (
 	CodeUnknownAction        Code = "unknown_action"
 	CodeInvalidRequest       Code = "invalid_request"
 	CodeInvalidParams        Code = "invalid_params"
+	CodeNotFound             Code = "not_found"
 	CodeForbidden            Code = "forbidden"
 	CodeConfirmationRequired Code = "confirmation_required"
 	CodeConfirmationInvalid  Code = "confirmation_invalid"
-	CodeNotFound             Code = "not_found"
 	CodeUpstreamUnavailable  Code = "upstream_unavailable"
 	CodeUpstreamTimeout      Code = "upstream_timeout"
 	CodeUpstreamError        Code = "upstream_error"
@@ -53,7 +53,7 @@ func CodeOf(err error) Code {
 // HTTPStatus maps an error to an HTTP status code.
 func HTTPStatus(err error) int {
 	switch CodeOf(err) {
-	case CodeUnknownAction:
+	case CodeUnknownAction, CodeNotFound:
 		return http.StatusNotFound
 	case CodeInvalidRequest:
 		return http.StatusBadRequest
@@ -63,8 +63,6 @@ func HTTPStatus(err error) int {
 		return http.StatusForbidden
 	case CodeConfirmationRequired:
 		return http.StatusConflict
-	case CodeNotFound:
-		return http.StatusNotFound
 	case CodeUpstreamUnavailable, CodeUpstreamError:
 		return http.StatusBadGateway
 	case CodeUpstreamTimeout:

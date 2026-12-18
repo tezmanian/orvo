@@ -110,7 +110,11 @@ func (d *Dispatcher) authorise(env Envelope, entry *audit.Entry, stream bool) (S
 	if !role.AtLeast(spec.MinRole) {
 		return Spec{}, Call{}, newError(CodeForbidden, "insufficient role")
 	}
-	params, err := spec.Schema.Validate(env.Params)
+	limit := MaxParamsBytes
+	if spec.MaxParamsBytes > 0 {
+		limit = spec.MaxParamsBytes
+	}
+	params, err := spec.Schema.ValidateLimit(env.Params, limit)
 	if err != nil {
 		return Spec{}, Call{}, err
 	}
