@@ -435,3 +435,39 @@ func TestPerActionParamsLimit(t *testing.T) {
 		}
 	}
 }
+
+func TestUpstreamAndNotFoundCodes(t *testing.T) {
+	cases := map[Code]int{
+		CodeNotFound:            404,
+		CodeUpstreamUnavailable: 502,
+		CodeUpstreamError:       502,
+		CodeUpstreamTimeout:     504,
+	}
+	for code, status := range cases {
+		err := &Error{Code: code, Message: "generic", Reason: "dial unix /secret/path: no such file"}
+		if got := HTTPStatus(err); got != status {
+			t.Errorf("HTTPStatus(%s) = %d, want %d", code, got, status)
+		}
+		pub := PublicError(err)
+		if pub.Code != code || pub.Reason != "" || pub.Message != "generic" {
+			t.Errorf("PublicError(%s) = %+v", code, pub)
+		}
+	}
+}
+
+func TestUpstreamFailureIsLoggedAsErrorWithReason(t *testing.T) {
+	f := newFixture(t)
+	if err := f.reg.Register(Spec{Name: "test.thing.fetch", MinRole: RoleViewer, Handler: func(context.Context, Call) (any, error) {
+		return nil, &Error{Code: CodeUpstreamUnavailable, Message: "endpoint unreachable", Reason: "dial unix /run/x.sock: ENOENT"}
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.d.Execute(context.Background(), env("viewer", "test.thing.fetch", "", ""))
+	wantCode(t, err, CodeUpstreamUnavailable)
+	out := f.logs.String()
+	for _, want := range []string{`"outcome":"error"`, `"error_code":"upstream_unavailable"`, "/run/x.sock"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %s:\n%s", want, out)
+		}
+	}
+}

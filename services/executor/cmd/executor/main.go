@@ -26,6 +26,7 @@ import (
 	"github.com/tezmanian/orvo/services/executor/internal/confirm"
 	"github.com/tezmanian/orvo/services/executor/internal/credactions"
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
+	"github.com/tezmanian/orvo/services/executor/internal/docker"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/server"
 )
@@ -83,9 +84,16 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "executor: cannot start: open credential store: %v\n", err)
 		return 1
 	}
-	// Integrations register their actions in their own packages.
+	// Integrations register their actions (each in its own package). Without
+	// actions, /actions rejects everything.
 	registry := action.NewRegistry()
 	if err := credactions.Register(registry, store); err != nil {
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	if err := registerDocker(registry, *dataDir, logger); err != nil {
+		// Invalid integration configuration is a start-up error, never a
+		// silent fallback.
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
@@ -118,6 +126,27 @@ func runServe(args []string, stderr io.Writer) int {
 		logger.Error("shutdown failed", "err", err)
 	}
 	return 0
+}
+
+// registerDocker loads the Docker endpoint configuration (a stop-gap until the
+// credential store exists) and registers the read-only Docker actions. A
+// missing file means no Docker actions. An unreachable daemon is not a
+// start-up error; it is reported per action.
+func registerDocker(reg *action.Registry, dataDir string, logger *slog.Logger) error {
+	path := docker.ConfigPath(dataDir)
+	endpoints, found, err := docker.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		logger.Info("no docker configuration found, docker actions are disabled", "path", path)
+		return nil
+	}
+	if err := docker.Register(reg, endpoints); err != nil {
+		return err
+	}
+	logger.Info("docker actions registered (read-only)", "endpoints", len(endpoints))
+	return nil
 }
 
 // sweepConfirmations periodically drops expired confirmation tokens.
