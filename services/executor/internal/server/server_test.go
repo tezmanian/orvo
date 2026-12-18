@@ -34,7 +34,7 @@ func authedRequest(method, path string) *http.Request {
 
 func TestHealth(t *testing.T) {
 	rec := httptest.NewRecorder()
-	New(fakeRevoker{}, nil).ServeHTTP(rec, authedRequest(http.MethodGet, "/health"))
+	New(fakeRevoker{}, nil, nil).ServeHTTP(rec, authedRequest(http.MethodGet, "/health"))
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -58,7 +58,7 @@ func TestUnknownRouteAndMethod(t *testing.T) {
 	}
 	for _, tc := range cases {
 		rec := httptest.NewRecorder()
-		New(fakeRevoker{}, nil).ServeHTTP(rec, authedRequest(tc.method, tc.path))
+		New(fakeRevoker{}, nil, nil).ServeHTTP(rec, authedRequest(tc.method, tc.path))
 		if rec.Code != tc.want {
 			t.Errorf("%s %s = %d, want %d", tc.method, tc.path, rec.Code, tc.want)
 		}
@@ -67,7 +67,7 @@ func TestUnknownRouteAndMethod(t *testing.T) {
 
 func TestMiddlewareRejectsMissingClientCertificate(t *testing.T) {
 	rec := httptest.NewRecorder()
-	New(fakeRevoker{}, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	New(fakeRevoker{}, nil, nil).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d, want 401", rec.Code)
 	}
@@ -75,12 +75,12 @@ func TestMiddlewareRejectsMissingClientCertificate(t *testing.T) {
 
 func TestMiddlewareChecksDenyListPerRequest(t *testing.T) {
 	rec := httptest.NewRecorder()
-	New(fakeRevoker{revoked: true}, nil).ServeHTTP(rec, authedRequest(http.MethodGet, "/health"))
+	New(fakeRevoker{revoked: true}, nil, nil).ServeHTTP(rec, authedRequest(http.MethodGet, "/health"))
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("revoked: status = %d, want 403", rec.Code)
 	}
 	rec = httptest.NewRecorder()
-	New(fakeRevoker{err: context.DeadlineExceeded}, nil).ServeHTTP(rec, authedRequest(http.MethodGet, "/health"))
+	New(fakeRevoker{err: context.DeadlineExceeded}, nil, nil).ServeHTTP(rec, authedRequest(http.MethodGet, "/health"))
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("deny list error: status = %d, want 503 (fail closed)", rec.Code)
 	}
