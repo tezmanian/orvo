@@ -109,7 +109,7 @@ func runServe(args []string, stderr io.Writer) int {
 }
 
 // registerDocker loads the Docker endpoint configuration (a stop-gap until the
-// credential store exists) and registers the read-only Docker actions. A
+// credential store exists) and registers the Docker actions. A
 // missing file means no Docker actions. An unreachable daemon is not a
 // start-up error; it is reported per action.
 func registerDocker(reg *action.Registry, dataDir string, logger *slog.Logger) error {
@@ -125,7 +125,7 @@ func registerDocker(reg *action.Registry, dataDir string, logger *slog.Logger) e
 	if err := docker.Register(reg, endpoints); err != nil {
 		return err
 	}
-	logger.Info("docker actions registered (read-only)", "endpoints", len(endpoints))
+	logger.Info("docker actions registered", "endpoints", len(endpoints))
 	return nil
 }
 

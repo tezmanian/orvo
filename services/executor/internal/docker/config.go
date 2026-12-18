@@ -1,4 +1,4 @@
-// Package docker is the read-only Docker Engine integration of the executor.
+// Package docker is the Docker Engine integration of the executor: read actions, container start/stop/restart and log streaming.
 //
 // It talks plain HTTP to the Engine API over a Unix socket, or HTTPS with
 // mutual TLS over TCP, using only the standard library. Only GET requests to

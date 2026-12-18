@@ -65,7 +65,7 @@ const inspectFixture = `{
 }`
 
 // fakeDocker is a Docker Engine API served over a Unix socket. It records
-// every request so tests can prove that only GET requests arrive.
+// every request so tests can prove which methods and paths arrive.
 type fakeDocker struct {
 	Socket string
 
@@ -115,12 +115,42 @@ func engineHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Api-Version", "1.46")
 	path := strings.TrimPrefix(r.URL.Path, "/"+apiVersion)
 	switch {
+	case r.Method == http.MethodPost:
+		engineVerb(w, path)
 	case path == "/info":
 		_, _ = w.Write([]byte(infoFixture))
 	case path == "/containers/json":
 		_, _ = w.Write([]byte(listFixture))
 	case path == "/containers/aaa111/json" || path == "/containers/web/json":
 		_, _ = w.Write([]byte(inspectFixture))
+	case path == "/containers/tty1/json":
+		_, _ = w.Write([]byte(`{"Id":"tty1","Name":"/tty","Config":{"Tty":true}}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte(`{"message":"No such container: secret-detail"}`))
+	}
+}
+
+// engineVerb answers POST /containers/{id}/{start,stop,restart}: 204 for running
+// containers, 304 for start and stop of "stopped", 500 for "boom", else 404.
+func engineVerb(w http.ResponseWriter, path string) {
+	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if len(parts) != 3 || parts[0] != "containers" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	switch parts[1] {
+	case "aaa111", "web":
+		w.WriteHeader(http.StatusNoContent)
+	case "stopped":
+		if parts[2] == "restart" {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNotModified)
+	case "boom":
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"secret-detail"}`))
 	default:
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write([]byte(`{"message":"No such container: secret-detail"}`))

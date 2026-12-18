@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -289,51 +290,83 @@ func TestRoles(t *testing.T) {
 	wantCode(t, err, action.CodeInvalidRequest)
 }
 
-func TestActionsAreReadOnlyAndRegistered(t *testing.T) {
+func TestActionsAreRegisteredWithRoles(t *testing.T) {
 	_, reg := newDispatcher(t, map[string]*Client{})
+	want := map[string]struct {
+		role        action.Role
+		destructive bool
+		streaming   bool
+	}{
+		ActionHostInfo:         {action.RoleViewer, false, false},
+		ActionContainerList:    {action.RoleViewer, false, false},
+		ActionContainerInspect: {action.RoleViewer, false, false},
+		ActionContainerStart:   {action.RoleOperator, false, false},
+		ActionContainerStop:    {action.RoleOperator, true, false},
+		ActionContainerRestart: {action.RoleOperator, true, false},
+		ActionContainerLogs:    {action.RoleViewer, false, true},
+	}
 	names := reg.Names()
-	want := []string{ActionContainerInspect, ActionContainerList, ActionHostInfo}
 	if len(names) != len(want) {
 		t.Fatalf("names = %v", names)
 	}
-	for i, n := range want {
-		if names[i] != n {
-			t.Fatalf("names = %v, want %v", names, want)
+	for _, n := range names {
+		w, ok := want[n]
+		if !ok {
+			t.Fatalf("unexpected action %s", n)
 		}
 		spec, _ := reg.Lookup(n)
-		if spec.Destructive || spec.MinRole != action.RoleViewer {
-			t.Errorf("%s must be a non-destructive viewer action", n)
+		if spec.MinRole != w.role || spec.Destructive != w.destructive || (spec.StreamHandler != nil) != w.streaming {
+			t.Errorf("%s: role %s destructive %v streaming %v", n, spec.MinRole, spec.Destructive, spec.StreamHandler != nil)
 		}
 	}
 }
 
-func TestOnlyGetRequestsReachTheDaemon(t *testing.T) {
+// allowedRequests pins every method/path combination the client may send.
+var allowedRequests = []*regexp.Regexp{
+	regexp.MustCompile(`^GET /v1\.41/info$`),
+	regexp.MustCompile(`^GET /v1\.41/containers/json(\?all=1)?$`),
+	regexp.MustCompile(`^GET /v1\.41/containers/[A-Za-z0-9][A-Za-z0-9_.-]*/json$`),
+	regexp.MustCompile(`^GET /v1\.41/containers/[A-Za-z0-9][A-Za-z0-9_.-]*/logs\?[a-z0-9=&]+$`),
+	regexp.MustCompile(`^POST /v1\.41/containers/[A-Za-z0-9][A-Za-z0-9_.-]*/start$`),
+	regexp.MustCompile(`^POST /v1\.41/containers/[A-Za-z0-9][A-Za-z0-9_.-]*/(stop|restart)\?t=10$`),
+}
+
+func TestOnlyAllowedRequestsReachTheDaemon(t *testing.T) {
 	d, f := setup(t)
 	_, _ = run(d, "admin", ActionHostInfo, "local", "")
 	_, _ = run(d, "admin", ActionContainerList, "local", `{"all":true}`)
 	_, _ = run(d, "admin", ActionContainerInspect, "local", `{"id":"aaa111"}`)
 	_, _ = run(d, "admin", ActionContainerInspect, "local", `{"id":"missing"}`)
-	methods, reqs := f.seen()
-	if len(methods) != 4 {
+	_, _ = run(d, "admin", ActionContainerStart, "local", `{"id":"aaa111"}`)
+	for _, act := range []string{ActionContainerStop, ActionContainerRestart} {
+		tok := issueToken(t, d, act)
+		_, _ = runWithToken(d, "admin", act, "local", `{"id":"aaa111"}`, tok)
+	}
+	_, reqs := f.seen()
+	if len(reqs) != 7 {
 		t.Fatalf("requests = %v", reqs)
 	}
-	for i, m := range methods {
-		if m != http.MethodGet {
-			t.Errorf("request %q is not a GET", reqs[i])
+	for _, r := range reqs {
+		ok := false
+		for _, re := range allowedRequests {
+			if re.MatchString(r) {
+				ok = true
+			}
 		}
-		if !strings.HasPrefix(reqs[i], "GET /"+apiVersion+"/") {
-			t.Errorf("request %q lacks the API version prefix", reqs[i])
+		if !ok {
+			t.Errorf("request %q is not an allowed method/path combination", r)
 		}
 	}
 }
 
-// The package must not contain any code path that could mutate Docker.
-func TestSourceHasNoMutatingCalls(t *testing.T) {
+// POST may appear in client.go only, in the single request function post.
+func TestSourceMutatesOnlyThroughPost(t *testing.T) {
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatal(err)
 	}
-	banned := []string{"MethodPost", "MethodPut", "MethodDelete", "MethodPatch", "http.Post", ".Post(", ".PostForm(", `"POST"`, `"PUT"`, `"DELETE"`, `"PATCH"`}
+	banned := []string{"MethodPut", "MethodDelete", "MethodPatch", "http.Post", ".Post(", ".PostForm(", `"POST"`, `"PUT"`, `"DELETE"`, `"PATCH"`}
+	posts := 0
 	for _, e := range entries {
 		name := e.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -343,10 +376,197 @@ func TestSourceHasNoMutatingCalls(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		src := string(data)
 		for _, b := range banned {
-			if strings.Contains(string(data), b) {
+			if strings.Contains(src, b) {
 				t.Errorf("%s contains %s", name, b)
 			}
 		}
+		if n := strings.Count(src, "MethodPost"); n > 0 {
+			if name != "client.go" || n != 1 {
+				t.Errorf("%s uses MethodPost %d times; only client.go may, once", name, n)
+			}
+			posts += n
+		}
 	}
+	if posts != 1 {
+		t.Fatalf("MethodPost found %d times, want 1", posts)
+	}
+}
+
+func issueToken(t *testing.T, d *action.Dispatcher, act string) string {
+	t.Helper()
+	// The dispatcher has no public token API for tests; use HandleConfirmation.
+	body := `{"user":"u1","role":"operator","action":"` + act + `","target":"local"}`
+	c, err := d.HandleConfirmation(context.Background(), strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Token
+}
+
+func runWithToken(d *action.Dispatcher, role, act, target, params, token string) (any, error) {
+	env := action.Envelope{User: "u1", Role: role, Action: act, Target: target, ConfirmationToken: token}
+	env.Params = json.RawMessage(params)
+	return d.Execute(context.Background(), env)
+}
+
+func TestStartStopRestart(t *testing.T) {
+	d, f := setup(t)
+	res, err := run(d, "operator", ActionContainerStart, "local", `{"id":"aaa111"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.(ContainerActionResult); got != (ContainerActionResult{ID: "aaa111", Action: "start", State: "running"}) {
+		t.Fatalf("start = %+v", got)
+	}
+	cases := []struct {
+		act, verb, state, query string
+	}{
+		{ActionContainerStop, "stop", "stopped", "?t=10"},
+		{ActionContainerRestart, "restart", "running", "?t=10"},
+	}
+	for _, tc := range cases {
+		res, err := runWithToken(d, "operator", tc.act, "local", `{"id":"web"}`, issueToken(t, d, tc.act))
+		if err != nil {
+			t.Fatalf("%s: %v", tc.act, err)
+		}
+		if got := res.(ContainerActionResult); got != (ContainerActionResult{ID: "web", Action: tc.verb, State: tc.state}) {
+			t.Fatalf("%s = %+v", tc.act, got)
+		}
+	}
+	_, reqs := f.seen()
+	want := []string{
+		"POST /v1.41/containers/aaa111/start",
+		"POST /v1.41/containers/web/stop?t=10",
+		"POST /v1.41/containers/web/restart?t=10",
+	}
+	if len(reqs) != len(want) {
+		t.Fatalf("requests = %v", reqs)
+	}
+	for i := range want {
+		if reqs[i] != want[i] {
+			t.Errorf("request %d = %q, want %q", i, reqs[i], want[i])
+		}
+	}
+}
+
+func TestAlreadyInTargetStateIsSuccess(t *testing.T) {
+	d, _ := setup(t)
+	if _, err := run(d, "operator", ActionContainerStart, "local", `{"id":"stopped"}`); err != nil {
+		t.Fatalf("start (304): %v", err)
+	}
+	tok := issueToken(t, d, ActionContainerStop)
+	if _, err := runWithToken(d, "operator", ActionContainerStop, "local", `{"id":"stopped"}`, tok); err != nil {
+		t.Fatalf("stop (304): %v", err)
+	}
+}
+
+func TestContainerVerbUpstreamErrors(t *testing.T) {
+	d, _ := setup(t)
+	_, err := run(d, "operator", ActionContainerStart, "local", `{"id":"nope"}`)
+	wantCode(t, err, action.CodeNotFound)
+	_, err = run(d, "operator", ActionContainerStart, "local", `{"id":"boom"}`)
+	ae := wantCode(t, err, action.CodeUpstreamError)
+	if strings.Contains(ae.Message, "500") {
+		t.Errorf("message leaks status: %q", ae.Message)
+	}
+
+	d2, _ := newDispatcher(t, map[string]*Client{"local": unreachableClient(t)})
+	_, err = run(d2, "operator", ActionContainerStart, "local", `{"id":"aaa111"}`)
+	wantCode(t, err, action.CodeUpstreamUnavailable)
+}
+
+func unreachableClient(t *testing.T) *Client {
+	t.Helper()
+	c, err := NewClient(Endpoint{Name: "local", Socket: filepath.Join(t.TempDir(), "missing.sock")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.timeout = time.Second
+	return c
+}
+
+func TestStopRestartNeedConfirmation(t *testing.T) {
+	d, f := setup(t)
+	for _, act := range []string{ActionContainerStop, ActionContainerRestart} {
+		_, err := run(d, "operator", act, "local", `{"id":"aaa111"}`)
+		wantCode(t, err, action.CodeConfirmationRequired)
+
+		// Wrong binding: another action's token, then the right one is used.
+		other := ActionContainerRestart
+		if act == ActionContainerRestart {
+			other = ActionContainerStop
+		}
+		_, err = runWithToken(d, "operator", act, "local", `{"id":"aaa111"}`, issueToken(t, d, other))
+		wantCode(t, err, action.CodeConfirmationInvalid)
+
+		// Valid token: works once, reuse fails.
+		tok := issueToken(t, d, act)
+		if _, err := runWithToken(d, "operator", act, "local", `{"id":"aaa111"}`, tok); err != nil {
+			t.Fatalf("%s with token: %v", act, err)
+		}
+		_, err = runWithToken(d, "operator", act, "local", `{"id":"aaa111"}`, tok)
+		wantCode(t, err, action.CodeConfirmationInvalid)
+	}
+	// Only the two successful calls reached Docker.
+	if _, reqs := f.seen(); len(reqs) != 2 {
+		t.Fatalf("requests = %v", reqs)
+	}
+}
+
+func TestVerbRoles(t *testing.T) {
+	d, f := setup(t)
+	for _, act := range []string{ActionContainerStart, ActionContainerStop, ActionContainerRestart} {
+		_, err := run(d, "viewer", act, "local", `{"id":"aaa111"}`)
+		wantCode(t, err, action.CodeForbidden)
+	}
+	// The role check comes before the token check, so a viewer is never
+	// asked for a confirmation.
+	if _, reqs := f.seen(); len(reqs) != 0 {
+		t.Fatalf("requests = %v", reqs)
+	}
+	// start needs no token.
+	if _, err := run(d, "operator", ActionContainerStart, "local", `{"id":"aaa111"}`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerbRejectsBadParams(t *testing.T) {
+	d, f := setup(t)
+	bad := []string{
+		`{"id":"a/../b"}`, `{"id":"a?x=1"}`, `{"id":"a b"}`, `{"id":"../x"}`, `{"id":""}`,
+		`{"id":"%2e%2e"}`, `{}`, `{"id":"aaa111","t":0}`, `{"id":"aaa111","timeout":1}`,
+	}
+	for _, p := range bad {
+		for _, act := range []string{ActionContainerStart, ActionContainerStop, ActionContainerRestart} {
+			_, err := run(d, "admin", act, "local", p)
+			wantCode(t, err, action.CodeInvalidParams)
+		}
+	}
+	if _, reqs := f.seen(); len(reqs) != 0 {
+		t.Fatalf("requests = %v", reqs)
+	}
+}
+
+func TestVerbUnknownEndpoint(t *testing.T) {
+	d, _ := setup(t)
+	_, err := run(d, "operator", ActionContainerStart, "other", `{"id":"aaa111"}`)
+	wantCode(t, err, action.CodeNotFound)
+}
+
+func TestVerbTimeoutExceedsStopGrace(t *testing.T) {
+	f := newFakeDocker(t)
+	f.setHandler(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+		w.WriteHeader(http.StatusNoContent)
+	})
+	c := f.client(t)
+	c.timeout = 50 * time.Millisecond // shorter than the handler, but the grace period is added
+	if err := c.StopContainer(context.Background(), "aaa111"); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	// A plain read still honours the short timeout.
+	_, err := c.HostInfo(context.Background())
+	wantCode(t, err, action.CodeUpstreamTimeout)
 }
