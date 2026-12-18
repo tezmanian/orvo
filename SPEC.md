@@ -84,7 +84,10 @@ These rules apply to every feature and every plugin:
   action and target (ARCHITECTURE.md, "Action registry").
 - **Everything that changes state is audited** (who, what, target, result),
   including denials and issued confirmation tokens; the executor keeps its own
-  action log without parameter values or secrets.
+  action log without parameter values or secrets. Entries never contain
+  secrets (key-based redaction), are readable by admins only (`GET /api/audit`)
+  and are kept for `ORVO_AUDIT_RETENTION_DAYS` days (default 365), then
+  deleted by a daily cleanup.
 - **Least privilege** for all upstream credentials (scoped Proxmox API tokens,
   Kubernetes RBAC roles, read-only UniFi users where possible).
 - **Fail-fast configuration.** The API validates all environment variables at

@@ -1,10 +1,10 @@
 import { join } from 'node:path';
 import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { AuditModule } from '../audit/audit.module.js';
 import { type AppConfig } from '../config/config.js';
 import { APP_CONFIG } from '../config/config.module.js';
 import { DbModule } from '../db/db.module.js';
-import { AuthAudit } from './audit.js';
 import { AuthController } from './auth.controller.js';
 import { AuthGuard } from './auth.guard.js';
 import { AuthService } from './auth.service.js';
@@ -24,7 +24,7 @@ import { TotpService } from './totp.service.js';
  * `@Roles()` decorators and must not add their own guards.
  */
 @Module({
-  imports: [DbModule],
+  imports: [DbModule, AuditModule],
   controllers: [AuthController],
   providers: [
     { provide: CLOCK, useValue: systemClock },
@@ -45,7 +45,6 @@ import { TotpService } from './totp.service.js';
     SessionService,
     CsrfService,
     BootstrapService,
-    AuthAudit,
     AuthService,
     AuthGuard,
     RolesGuard,

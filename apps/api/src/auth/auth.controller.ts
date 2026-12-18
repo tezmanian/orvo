@@ -18,12 +18,18 @@ import {
   parseCookies,
   serializeSessionCookie,
 } from './cookies.js';
+import { SkipAudit } from '../audit/audit.decorators.js';
 import { AllowPendingTotp, Public } from './decorators.js';
 import { loginSchema, parseBody, setupSchema, totpVerifySchema } from './dto.js';
 import { unauthenticated } from './errors.js';
 import { RateLimitFilter } from './rate-limit.filter.js';
 import { type AuthRequest, type AuthResponse, clientIp, headerValue } from './request.js';
 import { SessionService } from './session.service.js';
+
+// The auth endpoints are exempt from the default audit entry (see @SkipAudit): the service
+// writes finer-grained entries itself (success, failure, rate limit).
+const SELF_AUDITED =
+  'AuthService writes its own detailed audit entries (success, failure, rate limit)';
 
 function context(request: AuthRequest): RequestContext {
   return { ip: clientIp(request), userAgent: headerValue(request, 'user-agent') };
@@ -39,6 +45,7 @@ export class AuthController {
   ) {}
 
   /** First-start bootstrap: creates the admin with the token from the server log. */
+  @SkipAudit(SELF_AUDITED)
   @Public()
   @Post('setup')
   async setup(@Body() body: unknown, @Req() request: AuthRequest) {
@@ -46,6 +53,7 @@ export class AuthController {
     return this.auth.setup(input, context(request));
   }
 
+  @SkipAudit(SELF_AUDITED)
   @Public()
   @Post('login')
   @HttpCode(200)
@@ -68,6 +76,7 @@ export class AuthController {
     return result.me;
   }
 
+  @SkipAudit(SELF_AUDITED)
   @AllowPendingTotp()
   @Post('logout')
   @HttpCode(204)
@@ -85,6 +94,7 @@ export class AuthController {
     return this.auth.me(this.user(request), request.sessionTokenHash ?? '');
   }
 
+  @SkipAudit(SELF_AUDITED)
   @AllowPendingTotp()
   @Post('totp/enroll')
   @HttpCode(200)
@@ -92,6 +102,7 @@ export class AuthController {
     return this.auth.enrollTotp(this.user(request), context(request));
   }
 
+  @SkipAudit(SELF_AUDITED)
   @AllowPendingTotp()
   @Post('totp/verify')
   @HttpCode(204)

@@ -20,6 +20,8 @@ export interface AppConfig {
   sessionMaxMs: number;
   /** Lifetime of the first-start setup token in milliseconds. */
   setupTokenTtlMs: number;
+  /** Audit entries older than this are deleted by the daily cleanup, in milliseconds. */
+  auditRetentionMs: number;
   /** https origin of the executor (mutual TLS only). */
   executorUrl: string;
   /** Absolute paths of the mTLS material used by the ExecutorClient. */
@@ -76,6 +78,7 @@ export function loadConfig(
     sessionIdleMs: raw.ORVO_SESSION_IDLE_MINUTES * 60_000,
     sessionMaxMs: raw.ORVO_SESSION_MAX_HOURS * 3_600_000,
     setupTokenTtlMs: raw.ORVO_SETUP_TOKEN_MINUTES * 60_000,
+    auditRetentionMs: raw.ORVO_AUDIT_RETENTION_DAYS * 86_400_000,
     executorUrl: raw.ORVO_EXECUTOR_URL,
     executorClientCert: resolveOptional(
       raw.ORVO_EXECUTOR_CLIENT_CERT,

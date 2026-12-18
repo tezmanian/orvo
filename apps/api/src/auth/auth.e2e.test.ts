@@ -590,6 +590,29 @@ describe('rate limiting', () => {
 });
 
 describe('audit and logging', () => {
+  it('writes exactly one entry per auth operation (no interceptor duplicates)', async () => {
+    const h = await start();
+    await h.setupAdmin();
+    const { client } = await h.login('admin');
+    await h.send('POST', '/api/auth/logout', { client });
+    const actions = (await h.audit.list({ limit: 100 })).map((e) => e.action).sort();
+    expect(actions).toEqual(['auth.login', 'auth.logout', 'auth.setup']);
+  });
+
+  it('audits a guard denial on a mutating probe route', async () => {
+    const h = await start();
+    await h.setupAdmin();
+    const { client } = await h.login('admin');
+    // Not enrolled yet, so the probe is denied; the denial is audited.
+    const res = await h.send('POST', '/api/probe/write', { client });
+    expect(res.status).toBe(403);
+    const entries = await h.audit.list({ limit: 100 });
+    expect(entries.find((e) => e.action === 'access.denied')).toMatchObject({
+      outcome: 'failure',
+      details: { reason: 'totp_enrollment_required' },
+    });
+  });
+
   it('audits auth operations and never records or logs secrets', async () => {
     const h = await start();
     const setupToken = h.setupToken();
