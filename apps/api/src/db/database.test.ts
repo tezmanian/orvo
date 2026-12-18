@@ -25,13 +25,13 @@ function tables(db: TempDb): string[] {
 describe('database', () => {
   it('applies migrations on an empty database', () => {
     tmp = createTempDb();
-    expect(tables(tmp)).toEqual(['audit_log', 'jobs', 'sessions', 'users']);
+    expect(tables(tmp)).toEqual(['audit_log', 'jobs', 'plugins', 'sessions', 'users']);
   });
 
   it('applies migrations idempotently', () => {
     tmp = createTempDb();
     expect(() => migrateDatabase(tmp!.handle)).not.toThrow();
-    expect(tables(tmp)).toHaveLength(4);
+    expect(tables(tmp)).toHaveLength(5);
   });
 
   it('sets WAL, foreign keys and busy timeout', () => {
