@@ -1,0 +1,380 @@
+package action
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tezmanian/orvo/services/executor/internal/audit"
+	"github.com/tezmanian/orvo/services/executor/internal/confirm"
+)
+
+type fixture struct {
+	d     *Dispatcher
+	reg   *Registry
+	store *confirm.Store
+	clock *time.Time
+	calls int
+	last  Call
+	logs  *bytes.Buffer
+}
+
+func newFixture(t *testing.T) *fixture {
+	t.Helper()
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	f := &fixture{reg: NewRegistry(), clock: &now, logs: &bytes.Buffer{}}
+	f.store = confirm.New(confirm.WithClock(func() time.Time { return *f.clock }))
+	logger := audit.New(slog.New(slog.NewJSONHandler(f.logs, nil)))
+	f.d = NewDispatcher(f.reg, f.store, logger)
+
+	handler := func(_ context.Context, c Call) (any, error) {
+		f.calls++
+		f.last = c
+		return map[string]string{"done": c.Target}, nil
+	}
+	schema := Schema{
+		{Name: "name", Type: String, Required: true, MaxLen: 8, Pattern: regexp.MustCompile(`^[a-z]+$`)},
+		{Name: "count", Type: Int, Min: 1, Max: 10},
+		{Name: "mode", Type: Enum, Enum: []string{"fast", "slow"}},
+		{Name: "force", Type: Bool},
+	}
+	must := func(s Spec) {
+		if err := f.reg.Register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must(Spec{Name: "test.thing.list", MinRole: RoleViewer, Schema: schema, Handler: handler})
+	must(Spec{Name: "test.thing.restart", MinRole: RoleOperator, Schema: schema, Handler: handler})
+	must(Spec{Name: "test.thing.delete", MinRole: RoleAdmin, Destructive: true, Schema: schema, Handler: handler})
+	must(Spec{Name: "test.thing.stop", MinRole: RoleOperator, Destructive: true, Handler: handler})
+	return f
+}
+
+func env(role, act, params, token string) Envelope {
+	e := Envelope{User: "u1", Role: role, Action: act, Target: "t1", ConfirmationToken: token}
+	if params != "" {
+		e.Params = json.RawMessage(params)
+	}
+	return e
+}
+
+func wantCode(t *testing.T, err error, code Code) {
+	t.Helper()
+	if err == nil || CodeOf(err) != code {
+		t.Fatalf("err = %v, want code %s", err, code)
+	}
+}
+
+func TestRoleOrdering(t *testing.T) {
+	roles := []Role{RoleViewer, RoleOperator, RoleAdmin}
+	for i, have := range roles {
+		for j, min := range roles {
+			if have.AtLeast(min) != (i >= j) {
+				t.Errorf("%s.AtLeast(%s) = %v", have, min, !(i >= j))
+			}
+		}
+	}
+	for _, bad := range []Role{"", "root", "ADMIN", "Admin "} {
+		if bad.Valid() || bad.AtLeast(RoleViewer) {
+			t.Errorf("role %q must be invalid", bad)
+		}
+	}
+}
+
+func TestExecuteRoleChecks(t *testing.T) {
+	f := newFixture(t)
+	p := `{"name":"abc"}`
+	if _, err := f.d.Execute(context.Background(), env("viewer", "test.thing.list", p, "")); err != nil {
+		t.Fatalf("viewer list: %v", err)
+	}
+	_, err := f.d.Execute(context.Background(), env("viewer", "test.thing.restart", p, ""))
+	wantCode(t, err, CodeForbidden)
+	if _, err := f.d.Execute(context.Background(), env("operator", "test.thing.restart", p, "")); err != nil {
+		t.Fatalf("operator restart: %v", err)
+	}
+	for _, role := range []string{"", "root", "ADMIN"} {
+		_, err := f.d.Execute(context.Background(), env(role, "test.thing.list", p, ""))
+		wantCode(t, err, CodeInvalidRequest)
+	}
+	if f.calls != 2 {
+		t.Fatalf("handler calls = %d, want 2", f.calls)
+	}
+}
+
+func TestUnknownAction(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.d.Execute(context.Background(), env("admin", "test.thing.nope", "", ""))
+	wantCode(t, err, CodeUnknownAction)
+	if HTTPStatus(err) != 404 {
+		t.Fatalf("status = %d", HTTPStatus(err))
+	}
+}
+
+func TestInvalidParams(t *testing.T) {
+	f := newFixture(t)
+	cases := map[string]string{
+		"missing required": `{}`,
+		"wrong type":       `{"name":5}`,
+		"unknown field":    `{"name":"abc","extra":1}`,
+		"too long":         `{"name":"abcdefghi"}`,
+		"pattern":          `{"name":"ABC"}`,
+		"enum":             `{"name":"abc","mode":"turbo"}`,
+		"int too big":      `{"name":"abc","count":11}`,
+		"int fractional":   `{"name":"abc","count":1.5}`,
+		"bool as string":   `{"name":"abc","force":"yes"}`,
+		"null value":       `{"name":null}`,
+		"not an object":    `["abc"]`,
+		"control chars":    `{"name":"a\nb"}`,
+		"too large":        `{"name":"abc","pad":"` + strings.Repeat("x", MaxParamsBytes) + `"}`,
+	}
+	for name, params := range cases {
+		_, err := f.d.Execute(context.Background(), env("operator", "test.thing.restart", params, ""))
+		if CodeOf(err) != CodeInvalidParams {
+			t.Errorf("%s: err = %v, want invalid_params", name, err)
+		}
+	}
+	if f.calls != 0 {
+		t.Fatalf("handler ran %d times for invalid params", f.calls)
+	}
+}
+
+func TestValidParamsAreTyped(t *testing.T) {
+	f := newFixture(t)
+	_, err := f.d.Execute(context.Background(), env("operator", "test.thing.restart",
+		`{"name":"abc","count":3,"mode":"fast","force":true}`, ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := f.last.Params
+	if p.String("name") != "abc" || p.Int("count") != 3 || p.String("mode") != "fast" || !p.Bool("force") {
+		t.Fatalf("params = %v", p)
+	}
+}
+
+func TestEnvelopeValidation(t *testing.T) {
+	f := newFixture(t)
+	bad := []Envelope{
+		{User: "", Role: "admin", Action: "test.thing.list", Target: "t"},
+		{User: "u 1", Role: "admin", Action: "test.thing.list", Target: "t"},
+		{User: "u", Role: "admin", Action: "test.thing.list", Target: ""},
+		{User: "u", Role: "admin", Action: "test.thing.list", Target: "a b;rm"},
+		{User: "u", Role: "admin", Action: "", Target: "t"},
+		{User: "u", Role: "admin", Action: "test.thing.list", Target: "t", ConfirmationToken: strings.Repeat("a", 200)},
+	}
+	for i, e := range bad {
+		_, err := f.d.Execute(context.Background(), e)
+		if CodeOf(err) != CodeInvalidRequest {
+			t.Errorf("case %d: %v, want invalid_request", i, err)
+		}
+	}
+}
+
+func TestDecodeEnvelope(t *testing.T) {
+	good := `{"user":"u","role":"admin","action":"a.b.c","target":"t","params":{"x":1}}`
+	if _, err := DecodeEnvelope(strings.NewReader(good)); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"unknown field": `{"user":"u","role":"admin","action":"a.b.c","target":"t","sudo":true}`,
+		"trailing":      good + `{}`,
+		"not json":      `nope`,
+		"too large":     `{"user":"` + strings.Repeat("a", MaxBodyBytes) + `"}`,
+	} {
+		_, err := DecodeEnvelope(strings.NewReader(body))
+		if CodeOf(err) != CodeInvalidRequest {
+			t.Errorf("%s: %v, want invalid_request", name, err)
+		}
+	}
+}
+
+func issue(t *testing.T, f *fixture, role, act string) string {
+	t.Helper()
+	body := `{"user":"u1","role":"` + role + `","action":"` + act + `","target":"t1"}`
+	c, err := f.d.HandleConfirmation(context.Background(), strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.Token
+}
+
+func TestDestructiveNeedsToken(t *testing.T) {
+	f := newFixture(t)
+	p := `{"name":"abc"}`
+	_, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, ""))
+	wantCode(t, err, CodeConfirmationRequired)
+
+	tok := issue(t, f, "admin", "test.thing.delete")
+	if _, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, tok)); err != nil {
+		t.Fatalf("with token: %v", err)
+	}
+	// reuse
+	_, err = f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, tok))
+	wantCode(t, err, CodeConfirmationInvalid)
+	if f.calls != 1 {
+		t.Fatalf("calls = %d, want 1", f.calls)
+	}
+}
+
+func TestConfirmationInvalidCases(t *testing.T) {
+	p := `{"name":"abc"}`
+	t.Run("expired", func(t *testing.T) {
+		f := newFixture(t)
+		tok := issue(t, f, "admin", "test.thing.delete")
+		*f.clock = f.clock.Add(61 * time.Second)
+		_, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, tok))
+		wantCode(t, err, CodeConfirmationInvalid)
+	})
+	t.Run("unknown", func(t *testing.T) {
+		f := newFixture(t)
+		_, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, "bogus"))
+		wantCode(t, err, CodeConfirmationInvalid)
+	})
+	t.Run("mismatch", func(t *testing.T) {
+		f := newFixture(t)
+		tok := issue(t, f, "admin", "test.thing.delete")
+		e := env("admin", "test.thing.delete", p, tok)
+		e.Target = "other"
+		_, err := f.d.Execute(context.Background(), e)
+		wantCode(t, err, CodeConfirmationInvalid)
+		// fail closed: the token is gone for the right target as well
+		_, err = f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, tok))
+		wantCode(t, err, CodeConfirmationInvalid)
+		if f.calls != 0 {
+			t.Fatal("handler ran")
+		}
+	})
+	t.Run("other action", func(t *testing.T) {
+		f := newFixture(t)
+		tok := issue(t, f, "operator", "test.thing.stop")
+		_, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, tok))
+		wantCode(t, err, CodeConfirmationInvalid)
+	})
+	t.Run("generic message", func(t *testing.T) {
+		f := newFixture(t)
+		_, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, "bogus"))
+		if m := PublicError(err).Message; strings.Contains(m, "expired") && strings.Contains(m, "bound") {
+			t.Fatalf("message leaks reason: %q", m)
+		}
+		if PublicError(err).Reason != "" {
+			t.Fatal("reason must not be public")
+		}
+	})
+}
+
+func TestTokenNotConsumedOnRoleOrParamFailure(t *testing.T) {
+	f := newFixture(t)
+	tok := issue(t, f, "admin", "test.thing.delete")
+	_, err := f.d.Execute(context.Background(), env("operator", "test.thing.delete", `{"name":"abc"}`, tok))
+	wantCode(t, err, CodeForbidden)
+	_, err = f.d.Execute(context.Background(), env("admin", "test.thing.delete", `{}`, tok))
+	wantCode(t, err, CodeInvalidParams)
+	if _, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", `{"name":"abc"}`, tok)); err != nil {
+		t.Fatalf("token should still be valid: %v", err)
+	}
+}
+
+func TestNonDestructiveIgnoresToken(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.d.Execute(context.Background(), env("operator", "test.thing.restart", `{"name":"abc"}`, "whatever")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHandleConfirmationRules(t *testing.T) {
+	f := newFixture(t)
+	post := func(body string) error {
+		_, err := f.d.HandleConfirmation(context.Background(), strings.NewReader(body))
+		return err
+	}
+	wantCode(t, post(`{"user":"u","role":"admin","action":"test.thing.list","target":"t"}`), CodeInvalidRequest)
+	wantCode(t, post(`{"user":"u","role":"admin","action":"test.thing.nope","target":"t"}`), CodeUnknownAction)
+	wantCode(t, post(`{"user":"u","role":"operator","action":"test.thing.delete","target":"t"}`), CodeForbidden)
+	wantCode(t, post(`{"user":"u","role":"admin","action":"test.thing.delete","target":"t","x":1}`), CodeInvalidRequest)
+	if f.store.Len() != 0 {
+		t.Fatal("no token should have been issued")
+	}
+	if err := post(`{"user":"u","role":"admin","action":"test.thing.delete","target":"t"}`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHandlerErrorsAreGeneric(t *testing.T) {
+	f := newFixture(t)
+	err := f.reg.Register(Spec{Name: "test.thing.fail", MinRole: RoleViewer, Handler: func(context.Context, Call) (any, error) {
+		return nil, errors.New("dial unix /var/run/docker.sock: secret-detail")
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.d.Execute(context.Background(), env("viewer", "test.thing.fail", "", ""))
+	wantCode(t, err, CodeInternal)
+	if strings.Contains(PublicError(err).Message, "secret-detail") {
+		t.Fatal("handler error leaked")
+	}
+}
+
+func TestActionLogHasNoParamsOrTokens(t *testing.T) {
+	f := newFixture(t)
+	tok := issue(t, f, "admin", "test.thing.delete")
+	_, _ = f.d.Execute(context.Background(), env("admin", "test.thing.delete", `{"name":"abc","password":"hunter2"}`, tok))
+	_, _ = f.d.Execute(context.Background(), env("admin", "test.thing.delete", `{"name":"abc","secretval":"hunter2"}`, tok))
+	out := f.logs.String()
+	if strings.Contains(out, "hunter2") || strings.Contains(out, tok) {
+		t.Fatalf("log leaks params or token:\n%s", out)
+	}
+	for _, want := range []string{`"event":"confirmation"`, `"event":"action"`, `"user":"u1"`,
+		`"action":"test.thing.delete"`, `"target":"t1"`, `"outcome":"denied"`, `"error_code":"invalid_params"`} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %s:\n%s", want, out)
+		}
+	}
+}
+
+func TestRegisterRules(t *testing.T) {
+	h := func(context.Context, Call) (any, error) { return nil, nil }
+	r := NewRegistry()
+	if err := r.Register(Spec{Name: "docker.container.restart", MinRole: RoleOperator, Handler: h}); err != nil {
+		t.Fatal(err)
+	}
+	bad := []Spec{
+		{Name: "docker.container.restart", MinRole: RoleOperator, Handler: h}, // duplicate
+		{Name: "restart", MinRole: RoleOperator, Handler: h},
+		{Name: "Docker.container.restart", MinRole: RoleOperator, Handler: h},
+		{Name: "a.b.c.d", MinRole: RoleOperator, Handler: h},
+		{Name: "a.b.c", MinRole: "root", Handler: h},
+		{Name: "a.b.c", MinRole: RoleAdmin},
+		{Name: "a.b.c", MinRole: RoleAdmin, Handler: h, Schema: Schema{{Name: "x", Type: String}}},
+		{Name: "a.b.c", MinRole: RoleAdmin, Handler: h, Schema: Schema{{Name: "x", Type: Enum}}},
+		{Name: "a.b.c", MinRole: RoleAdmin, Handler: h, Schema: Schema{{Name: "x", Type: Int}}},
+		{Name: "a.b.c", MinRole: RoleAdmin, Handler: h, Schema: Schema{{Name: "x", Type: Bool}, {Name: "x", Type: Bool}}},
+		{Name: "a.b.c", MinRole: RoleAdmin, Handler: h, Schema: Schema{{Name: "command", Type: Bool}}},
+		{Name: "a.b.c", MinRole: RoleAdmin, Handler: h, Schema: Schema{{Name: "url", Type: Bool}}},
+	}
+	for i, s := range bad {
+		if err := r.Register(s); err == nil {
+			t.Errorf("case %d (%q) was accepted", i, s.Name)
+		}
+	}
+}
+
+// Guard: no generic command or HTTP passthrough action may exist.
+func TestNoPassthroughActionNames(t *testing.T) {
+	h := func(context.Context, Call) (any, error) { return nil, nil }
+	r := NewRegistry()
+	for _, w := range []string{"exec", "command", "shell", "http", "proxy", "request"} {
+		for _, name := range []string{w + ".thing.run", "docker." + w + ".run", "docker.container." + w} {
+			if err := r.Register(Spec{Name: name, MinRole: RoleAdmin, Handler: h}); err == nil {
+				t.Errorf("passthrough-like name %q was accepted", name)
+			}
+		}
+	}
+	if len(r.Names()) != 0 {
+		t.Fatalf("registry not empty: %v", r.Names())
+	}
+}

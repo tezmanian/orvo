@@ -1,0 +1,161 @@
+package action
+
+import (
+	"context"
+	"errors"
+	"io"
+	"time"
+
+	"github.com/tezmanian/orvo/services/executor/internal/audit"
+	"github.com/tezmanian/orvo/services/executor/internal/confirm"
+)
+
+// Dispatcher authorises and runs actions. Every decision is logged.
+type Dispatcher struct {
+	registry *Registry
+	confirms *confirm.Store
+	log      *audit.Logger
+	now      func() time.Time
+}
+
+// NewDispatcher wires registry, token store and action log. A nil log
+// discards entries.
+func NewDispatcher(r *Registry, c *confirm.Store, l *audit.Logger) *Dispatcher {
+	if l == nil {
+		l = audit.New(nil)
+	}
+	return &Dispatcher{registry: r, confirms: c, log: l, now: time.Now}
+}
+
+// Confirmation is the answer to a successful confirmation request.
+type Confirmation struct {
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expiresAt"`
+}
+
+func (d *Dispatcher) record(ctx context.Context, e audit.Entry, start time.Time, err error) {
+	e.Duration = d.now().Sub(start)
+	if err == nil {
+		e.Outcome = audit.OutcomeOK
+	} else {
+		var te *Error
+		e.ErrorCode = string(CodeOf(err))
+		if errors.As(err, &te) {
+			e.Reason = te.Reason
+		}
+		e.Outcome = audit.OutcomeDenied
+		if CodeOf(err) == CodeInternal {
+			e.Outcome = audit.OutcomeError
+		}
+	}
+	d.log.Log(ctx, e)
+}
+
+// HandleAction decodes an envelope from r and executes it.
+func (d *Dispatcher) HandleAction(ctx context.Context, r io.Reader) (any, error) {
+	env, err := DecodeEnvelope(r)
+	if err != nil {
+		d.record(ctx, audit.Entry{Event: audit.EventAction}, d.now(), err)
+		return nil, err
+	}
+	return d.Execute(ctx, env)
+}
+
+// Execute runs the checks in a fixed order: envelope, action lookup, role,
+// params, confirmation token (destructive only), handler.
+func (d *Dispatcher) Execute(ctx context.Context, env Envelope) (any, error) {
+	start := d.now()
+	entry := audit.Entry{Event: audit.EventAction, User: env.User, Role: env.Role, Action: env.Action, Target: env.Target}
+	res, err := d.execute(ctx, env, &entry)
+	d.record(ctx, entry, start, err)
+	return res, err
+}
+
+func (d *Dispatcher) execute(ctx context.Context, env Envelope, entry *audit.Entry) (any, error) {
+	role, err := env.Validate()
+	if err != nil {
+		return nil, err
+	}
+	spec, ok := d.registry.Lookup(env.Action)
+	if !ok {
+		return nil, newError(CodeUnknownAction, "unknown action")
+	}
+	entry.Destructive = spec.Destructive
+	if !role.AtLeast(spec.MinRole) {
+		return nil, newError(CodeForbidden, "insufficient role")
+	}
+	params, err := spec.Schema.Validate(env.Params)
+	if err != nil {
+		return nil, err
+	}
+	if spec.Destructive {
+		// Only now is the token consumed, so a request that fails the role
+		// or params check does not burn a valid token.
+		if env.ConfirmationToken == "" {
+			return nil, newError(CodeConfirmationRequired, "confirmation required")
+		}
+		if err := d.confirms.Consume(env.ConfirmationToken, env.User, env.Action, env.Target); err != nil {
+			return nil, &Error{Code: CodeConfirmationInvalid, Message: "confirmation token invalid or expired", Reason: reasonOf(err)}
+		}
+	}
+	res, err := spec.Handler(ctx, Call{User: env.User, Role: role, Target: env.Target, Params: params})
+	if err != nil {
+		var te *Error
+		if errors.As(err, &te) {
+			return nil, err
+		}
+		return nil, &Error{Code: CodeInternal, Message: "internal error", Reason: "handler failed"}
+	}
+	return res, nil
+}
+
+func reasonOf(err error) string {
+	switch {
+	case errors.Is(err, confirm.ErrExpired):
+		return "token expired"
+	case errors.Is(err, confirm.ErrMismatch):
+		return "token binding mismatch"
+	case errors.Is(err, confirm.ErrUnknown):
+		return "token unknown or reused"
+	}
+	return "token rejected"
+}
+
+// HandleConfirmation decodes a confirmation request from r and issues a token
+// if the action exists, is destructive and the role suffices.
+func (d *Dispatcher) HandleConfirmation(ctx context.Context, r io.Reader) (Confirmation, error) {
+	start := d.now()
+	entry := audit.Entry{Event: audit.EventConfirmation}
+	var req ConfirmationRequest
+	var c Confirmation
+	err := decodeStrict(r, &req)
+	if err == nil {
+		entry.User, entry.Role, entry.Action, entry.Target = req.User, req.Role, req.Action, req.Target
+		c, err = d.issue(req, &entry)
+	}
+	d.record(ctx, entry, start, err)
+	return c, err
+}
+
+func (d *Dispatcher) issue(req ConfirmationRequest, entry *audit.Entry) (Confirmation, error) {
+	role, err := req.Validate()
+	if err != nil {
+		return Confirmation{}, err
+	}
+	spec, ok := d.registry.Lookup(req.Action)
+	if !ok {
+		return Confirmation{}, newError(CodeUnknownAction, "unknown action")
+	}
+	entry.Destructive = spec.Destructive
+	if !spec.Destructive {
+		return Confirmation{}, newError(CodeInvalidRequest, "action does not need confirmation")
+	}
+	if !role.AtLeast(spec.MinRole) {
+		return Confirmation{}, newError(CodeForbidden, "insufficient role")
+	}
+	token, exp, err := d.confirms.Issue(req.User, req.Action, req.Target)
+	if err != nil {
+		return Confirmation{}, &Error{Code: CodeInternal, Message: "internal error", Reason: err.Error()}
+	}
+	return Confirmation{Token: token, ExpiresAt: exp.UTC()}, nil
+}

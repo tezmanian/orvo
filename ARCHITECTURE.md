@@ -140,6 +140,62 @@ be restarted** to load the new certificate (no hot reload yet).
 API can use it, but only to trigger actions the executor allows (ADR 0002).
 Enrolment of host agents is out of scope here (separate ticket).
 
+## Action registry, authorisation and confirmation
+
+Implements ADR 0002 in `services/executor` (`internal/action`,
+`internal/confirm`, `internal/audit`). The registry is empty until integration
+tickets register their actions.
+
+**Actions.** Each action has a name (`domain.object.verb`, e.g.
+`docker.container.restart`), a minimum role, a `destructive` flag, a typed
+parameter schema (string, int, bool, enum with length, range, pattern; unknown
+fields are rejected, params are limited to 16 KiB) and a handler. **There is no
+generic command or HTTP passthrough action.** `Register` rejects names and
+parameter names such as `exec`, `command`, `shell`, `http`, `proxy`, `request`,
+`url`; a test enforces this.
+
+**Roles.** `viewer` < `operator` < `admin`, the same names as the API roles. This
+is the single place where the order is documented. Unknown or empty roles never
+pass a check.
+
+**Endpoints** (behind the mTLS identity middleware, body limit 64 KiB, unknown
+JSON fields rejected):
+
+- `POST /actions`: envelope `{user, role, action, target, params?,
+confirmationToken?}`, the only execution endpoint. Answer `{result}`.
+- `POST /confirmations`: `{user, role, action, target}`. The API calls it only
+  after the user confirmed in the UI. The action must exist, be `destructive`
+  and be allowed for the role. Answer `{token, expiresAt}`.
+
+**Check order** in `/actions`: envelope, action lookup, role, params, then (for
+destructive actions) the confirmation token, then the handler. The token is
+consumed only after role and params passed.
+
+**Confirmation tokens.** 32 random bytes (base64url), only the SHA-256 hash is
+kept, in memory only (a restart invalidates open tokens; one executor instance).
+Bound to user + action + target, valid for 60 s, single use, at most 1024 open
+tokens. Fail closed: every consume attempt removes the token, so a token
+presented with a wrong binding cannot be used afterwards. Expired, reused,
+mismatching and unknown tokens all give the same external error.
+
+**Errors.** JSON `{"error":{"code","message"}}`: `unknown_action` (404),
+`invalid_request` (400), `invalid_params` (422), `forbidden` (403),
+`confirmation_required` (409), `confirmation_invalid` (403),
+`internal_error` (500). The reason for a rejected token and handler error
+details appear only in the executor log.
+
+**Action log.** One structured entry (slog, JSON) per action and per
+confirmation request, including denials: `event`, `user`, `role`, `action`,
+`target`, `destructive`, `outcome` (`ok`/`denied`/`error`), `error_code`,
+`reason`, `request_id`, `client_cn`, `duration_ms`. Parameter values and tokens
+are never logged.
+
+**Accepted residual risk (ADR 0002).** The executor trusts the `user` and `role`
+sent by the API over mTLS. A compromised API can claim any role and obtain
+confirmation tokens itself. The role check and the token requirement protect
+against mistakes and a compromised web layer, not against a malicious API; the
+mTLS key and the fixed action set limit the damage.
+
 ## Conventions
 
 - Monorepo with pnpm workspaces; Node >= 22.13; TypeScript strict.

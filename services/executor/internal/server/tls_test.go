@@ -19,7 +19,7 @@ func startServer(t *testing.T, pkiDir string) *httptest.Server {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := httptest.NewUnstartedServer(New(revoker, nil))
+	ts := httptest.NewUnstartedServer(New(revoker, nil, nil))
 	ts.TLS = cfg
 	ts.StartTLS()
 	t.Cleanup(ts.Close)

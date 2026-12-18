@@ -18,6 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tezmanian/orvo/services/executor/internal/action"
+	"github.com/tezmanian/orvo/services/executor/internal/audit"
+	"github.com/tezmanian/orvo/services/executor/internal/confirm"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/server"
 )
@@ -64,10 +67,17 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
-	srv := server.NewHTTPServer(addr, server.New(revoker, logger), tlsConfig)
+	// The registry is empty until integrations register their actions (each in
+	// its own package). Without actions, /actions rejects everything.
+	registry := action.NewRegistry()
+	confirms := confirm.New()
+	dispatcher := action.NewDispatcher(registry, confirms, audit.New(logger))
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go sweepConfirmations(ctx, confirms)
+
+	srv := server.NewHTTPServer(addr, server.New(revoker, dispatcher, logger), tlsConfig)
 
 	failed := make(chan error, 1)
 	go func() {
@@ -89,4 +99,18 @@ func runServe(args []string, stderr io.Writer) int {
 		logger.Error("shutdown failed", "err", err)
 	}
 	return 0
+}
+
+// sweepConfirmations periodically drops expired confirmation tokens.
+func sweepConfirmations(ctx context.Context, s *confirm.Store) {
+	t := time.NewTicker(30 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.Sweep()
+		}
+	}
 }
