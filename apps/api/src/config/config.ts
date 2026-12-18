@@ -1,0 +1,101 @@
+import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { envSchema } from './config.schema.js';
+
+export interface AppConfig {
+  host: string;
+  port: number;
+  /** Absolute path of the data directory. */
+  dataDir: string;
+  /** SQLite URL with an absolute path (`file:/abs/path`). */
+  databaseUrl: string;
+  /** Origin allowed for CORS / cookies. */
+  webOrigin: string;
+  executorUrl: string;
+}
+
+export class ConfigError extends Error {
+  constructor(readonly problems: string[]) {
+    super(`Invalid configuration:\n${problems.map((p) => `  - ${p}`).join('\n')}`);
+    this.name = 'ConfigError';
+  }
+}
+
+/**
+ * Repository root: relative paths in the configuration are resolved against
+ * it (not against the working directory of a package script). Works for
+ * src/config and dist/config alike (apps/api/<src|dist>/config).
+ */
+export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
+
+export function loadConfig(
+  env: Record<string, string | undefined>,
+  baseDir: string = REPO_ROOT,
+): AppConfig {
+  // Treat empty strings like unset variables (common in .env files).
+  const input = Object.fromEntries(
+    Object.entries(env).filter(([, v]) => v !== undefined && v !== ''),
+  );
+  const result = envSchema.safeParse(input);
+  if (!result.success) {
+    // Only the issue messages are used, never the input values.
+    throw new ConfigError(
+      result.error.issues.map((issue) => {
+        const name = String(issue.path[0] ?? '');
+        return issue.message.startsWith(name) ? issue.message : `${name}: ${issue.message}`;
+      }),
+    );
+  }
+  const raw = result.data;
+  const dataDir = resolve(baseDir, raw.ORVO_DATA_DIR);
+  const databaseUrl = raw.DATABASE_URL
+    ? `file:${resolveFilePath(raw.DATABASE_URL.slice('file:'.length), baseDir)}`
+    : `file:${resolve(dataDir, 'orvo.db')}`;
+  return {
+    host: raw.ORVO_API_HOST,
+    port: raw.ORVO_API_PORT,
+    dataDir,
+    databaseUrl,
+    webOrigin: new URL(raw.ORVO_WEB_ORIGIN).origin,
+    executorUrl: raw.ORVO_EXECUTOR_URL,
+  };
+}
+
+function resolveFilePath(path: string, baseDir: string): string {
+  return isAbsolute(path) ? path : resolve(baseDir, path);
+}
+
+/**
+ * Creates the data directory with mode 0700. An existing directory is left
+ * untouched (Orvo did not necessarily create it); too open permissions only
+ * produce a warning.
+ */
+export function ensureDataDir(
+  dataDir: string,
+  warn: (message: string) => void = console.warn,
+): void {
+  if (existsSync(dataDir)) {
+    if (process.platform !== 'win32' && (statSync(dataDir).mode & 0o077) !== 0) {
+      warn(`Data directory ${dataDir} is accessible by other users; consider chmod 700.`);
+    }
+    return;
+  }
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+}
+
+/** Testable startup path: returns the config or an exit code with a message. */
+export function loadConfigOrExit(
+  env: Record<string, string | undefined>,
+  io: { error: (message: string) => void; exit: (code: number) => never },
+): AppConfig {
+  try {
+    return loadConfig(env);
+  } catch (error) {
+    if (error instanceof ConfigError) {
+      io.error(error.message);
+      return io.exit(1);
+    }
+    throw error;
+  }
+}

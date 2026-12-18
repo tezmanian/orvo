@@ -1,0 +1,128 @@
+import { mkdirSync, mkdtempSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { ConfigError, ensureDataDir, loadConfig, loadConfigOrExit } from './config.js';
+
+const BASE = '/repo';
+
+function messages(env: Record<string, string>): string {
+  try {
+    loadConfig(env, BASE);
+  } catch (e) {
+    expect(e).toBeInstanceOf(ConfigError);
+    return (e as ConfigError).message;
+  }
+  throw new Error('expected ConfigError');
+}
+
+describe('loadConfig', () => {
+  it('applies defaults for an empty environment', () => {
+    expect(loadConfig({}, BASE)).toEqual({
+      host: '127.0.0.1',
+      port: 4000,
+      dataDir: '/repo/data',
+      databaseUrl: 'file:/repo/data/orvo.db',
+      webOrigin: 'http://127.0.0.1:3000',
+      executorUrl: 'http://127.0.0.1:4100',
+    });
+  });
+
+  it('accepts a valid configuration', () => {
+    const cfg = loadConfig(
+      {
+        ORVO_API_HOST: '0.0.0.0',
+        ORVO_API_PORT: '8080',
+        ORVO_DATA_DIR: '/var/lib/orvo',
+        DATABASE_URL: 'file:/var/lib/orvo/x.db',
+        ORVO_WEB_ORIGIN: 'https://orvo.lan',
+        ORVO_EXECUTOR_URL: 'https://127.0.0.1:4100',
+      },
+      BASE,
+    );
+    expect(cfg.port).toBe(8080);
+    expect(cfg.databaseUrl).toBe('file:/var/lib/orvo/x.db');
+    expect(cfg.executorUrl).toBe('https://127.0.0.1:4100');
+  });
+
+  it('derives the default database path from ORVO_DATA_DIR and resolves relative paths against the base', () => {
+    expect(loadConfig({ ORVO_DATA_DIR: 'var' }, BASE).databaseUrl).toBe('file:/repo/var/orvo.db');
+    expect(loadConfig({ DATABASE_URL: 'file:./a/b.db' }, BASE).databaseUrl).toBe(
+      'file:/repo/a/b.db',
+    );
+  });
+
+  it('treats empty values as unset', () => {
+    expect(loadConfig({ ORVO_API_PORT: '' }, BASE).port).toBe(4000);
+  });
+
+  it.each(['0', '70000', 'abc', '1.5'])('rejects port %s', (port) => {
+    expect(messages({ ORVO_API_PORT: port })).toContain('ORVO_API_PORT');
+  });
+
+  it('rejects invalid web origin and executor URL', () => {
+    expect(messages({ ORVO_WEB_ORIGIN: 'http://x/path' })).toContain('ORVO_WEB_ORIGIN');
+    expect(messages({ ORVO_WEB_ORIGIN: 'ftp://x' })).toContain('ORVO_WEB_ORIGIN');
+    expect(messages({ ORVO_EXECUTOR_URL: 'nope' })).toContain('ORVO_EXECUTOR_URL');
+  });
+
+  it('reports several errors at once', () => {
+    const msg = messages({ ORVO_API_PORT: '0', ORVO_WEB_ORIGIN: 'x', ORVO_EXECUTOR_URL: 'y' });
+    expect(msg).toContain('ORVO_API_PORT');
+    expect(msg).toContain('ORVO_WEB_ORIGIN');
+    expect(msg).toContain('ORVO_EXECUTOR_URL');
+  });
+
+  it.each(['postgres://u:secret@h/db', 'postgresql://u:secret@h/db'])(
+    'rejects %s without leaking it',
+    (url) => {
+      const msg = messages({ DATABASE_URL: url });
+      expect(msg).toContain('PostgreSQL is not supported yet');
+      expect(msg).not.toContain('secret');
+    },
+  );
+
+  it('rejects other schemes without echoing the value', () => {
+    const msg = messages({ DATABASE_URL: 'mysql://u:secret@h/db' });
+    expect(msg).toContain('DATABASE_URL');
+    expect(msg).not.toContain('secret');
+  });
+});
+
+describe('ensureDataDir', () => {
+  it.skipIf(process.platform === 'win32')('creates the directory with mode 0700', () => {
+    const dir = join(mkdtempSync(join(tmpdir(), 'orvo-')), 'a', 'data');
+    const warn = vi.fn();
+    ensureDataDir(dir, warn);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(dir).mode & 0o077).toBe(0);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'warns but does not chmod an open existing directory',
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), 'orvo-'));
+      mkdirSync(join(dir, 'open'), { mode: 0o755 });
+      const open = join(dir, 'open');
+      const warn = vi.fn();
+      ensureDataDir(open, warn);
+      expect(warn).toHaveBeenCalledOnce();
+      expect(statSync(open).mode & 0o777).toBe(
+        (0o755 & ~process.umask()) | (statSync(open).mode & 0o777),
+      );
+      expect(statSync(open).mode & 0o044).not.toBe(0);
+    },
+  );
+});
+
+describe('loadConfigOrExit', () => {
+  it('prints the error and exits with code 1 on invalid config', () => {
+    const error = vi.fn();
+    const exit = vi.fn((code: number): never => {
+      throw new Error(`exit ${code}`);
+    });
+    expect(() => loadConfigOrExit({ ORVO_API_PORT: 'abc' }, { error, exit })).toThrow('exit 1');
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('ORVO_API_PORT'));
+  });
+});

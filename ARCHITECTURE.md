@@ -51,6 +51,19 @@ reasoning are in [docs/decisions](docs/decisions).
 - Credentials are **not** in the database; the executor stores them encrypted
   in its own data directory.
 
+## Configuration
+
+`apps/api` reads its configuration from environment variables once at startup
+(`apps/api/src/config`, validated with zod; fail fast with a readable error and
+exit code 1). Other code gets the config injected, never `process.env`.
+Variables (see `.env.example`): `ORVO_API_HOST` (127.0.0.1), `ORVO_API_PORT`
+(4000), `ORVO_DATA_DIR` (./data), `DATABASE_URL` (`file:<ORVO_DATA_DIR>/orvo.db`,
+SQLite only), `ORVO_WEB_ORIGIN` (http://127.0.0.1:3000), `ORVO_EXECUTOR_URL`
+(http://127.0.0.1:4100, http or https). Relative paths resolve against the
+repository root. The data directory is created with mode 0700; an existing,
+more open directory only triggers a warning. Error messages never contain the
+value of `DATABASE_URL`.
+
 ## Conventions
 
 - Monorepo with pnpm workspaces; Node >= 22.13; TypeScript strict.
