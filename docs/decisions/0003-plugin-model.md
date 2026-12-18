@@ -2,8 +2,7 @@
 
 ## Status
 
-Proposed - the manifest draft is in `packages/plugin-sdk`; the plugin host
-ticket finalises this record.
+Accepted - manifest v1 is implemented in `packages/plugin-sdk`.
 
 ## Context
 
@@ -32,6 +31,57 @@ the Tailscale plugin to act on a Proxmox container without knowing Proxmox.
 Example: Tailscale `join` on an LXC uses `container.device.attach`
 (`/dev/net/tun`) and `container.exec` (install + `tailscale up` with an
 ephemeral auth key). On Docker it uses `container.sidecar` instead.
+
+## Manifest v1
+
+Defined in `packages/plugin-sdk` (zod); JSON Schema export in
+`packages/plugin-sdk/schema/manifest.v1.schema.json`. All objects are strict
+(unknown fields are rejected).
+
+- `resources`: `{kind, label, description?}`.
+- `provides`: `{capability, resources[]}` - only on own resource kinds.
+- `requires`: `{capability, on[]}` - capability needed on (foreign) kinds.
+- `actions`: `id`, `label`, `targets` (own or required kinds), `destructive`
+  (default false), `confirm` (mandatory if destructive), `requires`
+  (capabilities declared in the manifest `requires`), `input`.
+- `input`: restricted form schema, not arbitrary JSON Schema. Field types:
+  `string`, `number`, `boolean`, `select`, `credentialRef`. There is no
+  `secret` type; `credentialRef` selects an executor credential store entry by
+  id, the secret never passes through plugin or API.
+- `permissions`: fixed vocabulary - `resources.read` (read resource state),
+  `resources.write` (change resources), `executor.invoke` (ask the core to run
+  executor actions), `credentials.reference` (use `credentialRef` ids),
+  `network.manage` (change network config of resources).
+- `ui`: `navigation` (id, label, icon from a whitelist, view) and `views`:
+  `table` (resource, columns, rowActions), `detail` (resource, sections),
+  `form` (action). No HTML, no external URLs.
+- Semantic checks (references exist, no duplicate ids, destructive => confirm)
+  run in `parseManifest`; they are not part of the JSON Schema. Cross-plugin
+  checks (`requires` resolvable, unique resource ownership) are done by the
+  core with `checkCapabilityReferences`.
+
+## Versioning
+
+`manifestVersion` is an integer (currently 1). Additive, optional changes need
+no bump; breaking changes create a new version. The core supports N and N-1.
+Fields are deprecated for at least one minor release before removal, marked
+`deprecated` and reported as warnings by `parseManifest`. Unknown or future
+versions are rejected with a clear message.
+
+## Protocol plugin <-> core
+
+- **Process model**: one process per plugin, started by the core. Plugins have
+  no network access to infrastructure and no credentials. Calls to the
+  executor go only through the core, which checks permissions and audits them.
+- **Transport**: JSON-RPC 2.0 over a local Unix domain socket (or stdio).
+  Version handshake first (`manifestVersion`, protocol version). Messages have
+  a size limit; every message is validated against a schema; invalid messages
+  are rejected. No method executes arbitrary commands or HTTP requests.
+- **Lifecycle**: install -> validate manifest -> show permissions, admin
+  approves -> start -> health (polling/heartbeat with timeouts; restart with
+  backoff) -> stop -> uninstall.
+- **Audit**: every state transition (install, approve, start, stop, failure,
+  uninstall) writes an audit log entry.
 
 ## Consequences
 
