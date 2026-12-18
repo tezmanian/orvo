@@ -7,6 +7,8 @@ import type { AppConfig } from '../config/config.js';
 
 const REQUEST_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
+/** Container lists (up to 1000 entries) exceed 64 KiB; the Docker methods may read up to this much. */
+const DOCKER_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 /** Largest request body the client sends (the executor accepts 132 KiB). */
 export const MAX_REQUEST_BYTES = 128 * 1024;
 
@@ -56,10 +58,137 @@ const deleteResultSchema = z.object({ deleted: z.literal(true) });
 const confirmationSchema = z.object({ token: z.string().min(1) });
 const errorSchema = z.object({ error: z.object({ code: z.string() }) });
 
+const dockerHostListSchema = z.object({ hosts: z.array(z.object({ name: z.string() })) });
+
+const containerCountsSchema = z.object({
+  total: z.number(),
+  running: z.number(),
+  paused: z.number(),
+  stopped: z.number(),
+});
+
+const dockerHostInfoSchema = z.object({
+  name: z.string(),
+  serverVersion: z.string(),
+  apiVersion: z.string(),
+  os: z.string(),
+  osType: z.string(),
+  architecture: z.string(),
+  kernelVersion: z.string(),
+  cpus: z.number(),
+  memoryBytes: z.number(),
+  containers: containerCountsSchema,
+  images: z.number(),
+});
+
+const portSchema = z.object({
+  ip: z.string().optional(),
+  privatePort: z.number(),
+  publicPort: z.number().optional(),
+  type: z.string(),
+});
+
+const containerSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  image: z.string(),
+  state: z.string(),
+  status: z.string(),
+  created: z.string(),
+  ports: z
+    .array(portSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  labels: z
+    .record(z.string(), z.string())
+    .nullable()
+    .transform((v) => v ?? {}),
+});
+
+const dockerContainerListSchema = z.object({
+  containers: z
+    .array(containerSummarySchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  truncated: z.boolean().optional(),
+});
+
+const containerDetailSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  image: z.string(),
+  created: z.string(),
+  state: z.object({
+    status: z.string(),
+    running: z.boolean(),
+    paused: z.boolean(),
+    restarting: z.boolean(),
+    exitCode: z.number(),
+    health: z.string().optional(),
+    startedAt: z.string().optional(),
+    finishedAt: z.string().optional(),
+  }),
+  restartPolicy: z.object({ name: z.string(), maximumRetryCount: z.number() }),
+  ports: z
+    .array(portSchema)
+    .nullable()
+    .transform((v) => v ?? []),
+  mounts: z
+    .array(
+      z.object({
+        type: z.string(),
+        name: z.string().optional(),
+        source: z.string(),
+        destination: z.string(),
+        readWrite: z.boolean(),
+      }),
+    )
+    .nullable()
+    .transform((v) => v ?? []),
+  networks: z
+    .array(
+      z.object({
+        name: z.string(),
+        ipAddress: z.string().optional(),
+        gateway: z.string().optional(),
+      }),
+    )
+    .nullable()
+    .transform((v) => v ?? []),
+  labels: z
+    .record(z.string(), z.string())
+    .nullable()
+    .transform((v) => v ?? {}),
+});
+
+const containerActionResultSchema = z.object({
+  id: z.string(),
+  action: z.string(),
+  state: z.string(),
+});
+
+const dockerConfirmationSchema = z.object({
+  token: z.string().min(1),
+  expiresAt: z.string().min(1),
+});
+
+export type DockerHost = z.infer<typeof dockerHostListSchema>['hosts'][number];
+export type DockerHostInfo = z.infer<typeof dockerHostInfoSchema>;
+export type DockerContainerList = z.infer<typeof dockerContainerListSchema>;
+export type DockerContainerSummary = DockerContainerList['containers'][number];
+export type DockerContainerDetail = z.infer<typeof containerDetailSchema>;
+export type DockerContainerActionResult = z.infer<typeof containerActionResultSchema>;
+export type DockerConfirmation = z.infer<typeof dockerConfirmationSchema>;
+/** Container actions that need a confirmation token (destructive, ADR 0009). */
+export type DestructiveContainerAction = 'stop' | 'restart';
+
+/** Fixed placeholder target of `docker.host.list`; never a valid endpoint name. */
+const DOCKER_HOST_LIST_TARGET = '_hosts';
+
 /** Fixed text and HTTP status per executor error code. The executor's own message is never used. */
 const ACTION_ERRORS: Record<string, { status: number; message: string }> = {
   invalid_request: { status: 400, message: 'The executor rejected the request' },
-  invalid_params: { status: 400, message: 'The executor rejected the credential parameters' },
+  invalid_params: { status: 400, message: 'Invalid parameters' },
   unknown_action: { status: 502, message: 'The executor does not support this action' },
   not_found: { status: 404, message: 'Credential not found' },
   forbidden: { status: 403, message: 'The executor denied the action' },
@@ -173,6 +302,108 @@ export class ExecutorClient implements OnModuleDestroy {
     parseResult(deleteResultSchema, result);
   }
 
+  /** Names of the Docker endpoints configured in the executor (no connection details). */
+  async listHosts(actor: ExecutorActor): Promise<DockerHost[]> {
+    const result = await this.runAction(
+      actor,
+      'docker.host.list',
+      DOCKER_HOST_LIST_TARGET,
+      undefined,
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(dockerHostListSchema, result).hosts;
+  }
+
+  async hostInfo(actor: ExecutorActor, host: string): Promise<DockerHostInfo> {
+    const result = await this.runAction(actor, 'docker.host.info', host);
+    return parseResult(dockerHostInfoSchema, result);
+  }
+
+  async listContainers(
+    actor: ExecutorActor,
+    host: string,
+    all: boolean,
+  ): Promise<DockerContainerList> {
+    const result = await this.runAction(
+      actor,
+      'docker.container.list',
+      host,
+      { all },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(dockerContainerListSchema, result);
+  }
+
+  async inspectContainer(
+    actor: ExecutorActor,
+    host: string,
+    id: string,
+  ): Promise<DockerContainerDetail> {
+    const result = await this.runAction(actor, 'docker.container.inspect', host, { id });
+    return parseResult(containerDetailSchema, result);
+  }
+
+  /**
+   * Requests a one-time confirmation token for a destructive container action.
+   * The executor binds it to user, action and target (the endpoint name, ADR 0011).
+   */
+  async requestConfirmation(
+    actor: ExecutorActor,
+    action: DestructiveContainerAction,
+    host: string,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: `docker.container.${action}`,
+      target: host,
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async startContainer(
+    actor: ExecutorActor,
+    host: string,
+    id: string,
+  ): Promise<DockerContainerActionResult> {
+    const result = await this.runAction(actor, 'docker.container.start', host, { id });
+    return parseResult(containerActionResultSchema, result);
+  }
+
+  async stopContainer(
+    actor: ExecutorActor,
+    host: string,
+    id: string,
+    confirmationToken: string,
+  ): Promise<DockerContainerActionResult> {
+    const result = await this.runAction(
+      actor,
+      'docker.container.stop',
+      host,
+      { id },
+      confirmationToken,
+    );
+    return parseResult(containerActionResultSchema, result);
+  }
+
+  async restartContainer(
+    actor: ExecutorActor,
+    host: string,
+    id: string,
+    confirmationToken: string,
+  ): Promise<DockerContainerActionResult> {
+    const result = await this.runAction(
+      actor,
+      'docker.container.restart',
+      host,
+      { id },
+      confirmationToken,
+    );
+    return parseResult(containerActionResultSchema, result);
+  }
+
   /** Lists entry metadata (never secrets). */
   async listCredentials(actor: ExecutorActor): Promise<CredentialMetadata[]> {
     const result = await this.runAction(actor, 'credentials.entry.list', 'all');
@@ -183,17 +414,22 @@ export class ExecutorClient implements OnModuleDestroy {
     actor: ExecutorActor,
     action: string,
     target: string,
-    params?: Record<string, string>,
+    params?: Record<string, string | boolean>,
     confirmationToken?: string,
+    maxResponseBytes?: number,
   ): Promise<unknown> {
-    const reply = await this.postJson('/actions', {
-      user: actor.id,
-      role: actor.role,
-      action,
-      target,
-      ...(params ? { params } : {}),
-      ...(confirmationToken ? { confirmationToken } : {}),
-    });
+    const reply = await this.postJson(
+      '/actions',
+      {
+        user: actor.id,
+        role: actor.role,
+        action,
+        target,
+        ...(params ? { params } : {}),
+        ...(confirmationToken ? { confirmationToken } : {}),
+      },
+      maxResponseBytes,
+    );
     if (typeof reply !== 'object' || reply === null || !('result' in reply)) {
       throw new ExecutorActionError('upstream_error');
     }
@@ -204,7 +440,11 @@ export class ExecutorClient implements OnModuleDestroy {
    * POST with a JSON body. Private on purpose: only the typed methods above use
    * it. Every failure becomes an `ExecutorActionError` with fixed text.
    */
-  private postJson(path: string, body: unknown): Promise<unknown> {
+  private postJson(
+    path: string,
+    body: unknown,
+    maxResponseBytes = MAX_RESPONSE_BYTES,
+  ): Promise<unknown> {
     const payload = Buffer.from(JSON.stringify(body), 'utf8');
     if (payload.length > MAX_REQUEST_BYTES) {
       return Promise.reject(new ExecutorActionError('invalid_params'));
@@ -223,7 +463,7 @@ export class ExecutorClient implements OnModuleDestroy {
           let size = 0;
           res.on('data', (chunk: Buffer) => {
             size += chunk.length;
-            if (size > MAX_RESPONSE_BYTES) {
+            if (size > maxResponseBytes) {
               req.destroy(new ExecutorActionError('upstream_error'));
               return;
             }
