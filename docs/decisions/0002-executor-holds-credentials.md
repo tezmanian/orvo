@@ -17,7 +17,7 @@ supply-chain attacks that steal credentials at install or run time.
    Proxmox API tokens, Docker socket access, kubeconfigs, Tailscale and UniFi
    API keys, host-agent keys.
 2. Credentials are encrypted at rest in the executor's data directory, never
-   stored in PostgreSQL and never returned to the API (write-only from the
+   stored in the API database and never returned to the API (write-only from the
    API's point of view).
 3. The executor offers a **fixed set of named actions** (e.g.
    `docker.container.restart`), never a generic command or HTTP proxy.

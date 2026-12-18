@@ -12,3 +12,4 @@ Consequences.
 | 0002 | [Executor holds all credentials](0002-executor-holds-credentials.md) | Accepted |
 | 0003 | [Plugin model with capabilities](0003-plugin-model.md)               | Proposed |
 | 0004 | [Supply-chain hardening](0004-supply-chain.md)                       | Accepted |
+| 0005 | [Database: SQLite first, PostgreSQL later](0005-database.md)         | Accepted |

@@ -16,7 +16,7 @@ reasoning are in [docs/decisions](docs/decisions).
  └────────────────┘     │ no infrastructure secrets  │     │ fixed action set     │──▶ Tailscale / UniFi
                         └──────────┬─────────────────┘     └──────────────────────┘
                                    │
-                              PostgreSQL
+                   SQLite (default) / PostgreSQL (later)
 ```
 
 | Path                  | Language          | Responsibility                                                             |
@@ -41,14 +41,19 @@ reasoning are in [docs/decisions](docs/decisions).
 
 ## Data
 
-- PostgreSQL for users, sessions, audit log, plugin state and jobs (job queue on
-  Postgres, e.g. pg-boss, so a homelab needs no extra Redis).
-- Credentials are **not** in PostgreSQL; the executor stores them encrypted in
-  its own data directory.
+- One relational database for users, sessions, audit log, plugin state and
+  jobs. **SQLite** (one file, WAL mode) is the default; **PostgreSQL** support
+  is planned for larger or shared installs (ADR 0005).
+- All database access goes through repositories in `apps/api/src/db`, written
+  against a portable subset of SQL so a second dialect can be added without
+  touching feature code (rules in ADR 0005).
+- Jobs use a small job table behind a `JobQueue` interface (no Redis).
+- Credentials are **not** in the database; the executor stores them encrypted
+  in its own data directory.
 
 ## Conventions
 
-- Monorepo with pnpm workspaces; Node >= 22.12; TypeScript strict.
+- Monorepo with pnpm workspaces; Node >= 22.13; TypeScript strict.
 - Go module in `services/executor`, standard library first.
 - Every package has `typecheck` and `test` scripts; root `pnpm check` runs
   everything (see [AGENTS.md](AGENTS.md)).

@@ -16,10 +16,11 @@ connections (logs, consoles, live status), background jobs and a plugin system.
   for terminals. UI only.
 - **API**: NestJS as a separate service (not Next.js route handlers), because
   it needs WebSockets, long jobs and running plugins.
-- **Database**: PostgreSQL. **Jobs**: queue on Postgres (e.g. pg-boss) so a
-  homelab install needs no Redis.
+- **Database**: SQLite by default, PostgreSQL as a later option (see ADR
+  0005). **Jobs**: a small job table in the same database, so a homelab install
+  needs no Redis and no extra database server.
 - **Executor**: Go, standard library first (see ADR 0002).
-- **Monorepo**: pnpm workspaces, Node >= 22.12, TypeScript strict, Vitest,
+- **Monorepo**: pnpm workspaces, Node >= 22.13, TypeScript strict, Vitest,
   ESLint, Prettier.
 
 ## Consequences

@@ -14,7 +14,7 @@ combine them ("add this LXC to my tailnet").
 
 ## Development
 
-Requirements: Node.js >= 22.12, pnpm 10, Go >= 1.24.
+Requirements: Node.js >= 22.13, pnpm 10, Go >= 1.24.
 
 ```sh
 pnpm install
