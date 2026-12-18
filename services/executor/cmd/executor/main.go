@@ -1,8 +1,11 @@
 // Command executor runs the Orvo executor service and manages its local PKI.
 //
-//	executor init           create CA, server and API client certificates
+//	executor init           create CA, server and API client certificates and the
+//	                        credential encryption key (existing ones are kept
+//	                        unless -force)
 //	executor rotate-client  issue a new API client certificate, revoke the old
-//	executor serve          run the HTTPS server (default)
+//	executor serve          run the HTTPS server (default); refuses to start
+//	                        without a valid credential key
 package main
 
 import (
@@ -21,6 +24,8 @@ import (
 	"github.com/tezmanian/orvo/services/executor/internal/action"
 	"github.com/tezmanian/orvo/services/executor/internal/audit"
 	"github.com/tezmanian/orvo/services/executor/internal/confirm"
+	"github.com/tezmanian/orvo/services/executor/internal/credactions"
+	"github.com/tezmanian/orvo/services/executor/internal/credstore"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/server"
 )
@@ -67,9 +72,23 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
-	// The registry is empty until integrations register their actions (each in
-	// its own package). Without actions, /actions rejects everything.
+	// Without a valid key the executor does not start (no unencrypted mode).
+	key, err := credstore.LoadKey(*dataDir)
+	if err != nil {
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	store, err := credstore.Open(*dataDir, key)
+	if err != nil {
+		fmt.Fprintf(stderr, "executor: cannot start: open credential store: %v\n", err)
+		return 1
+	}
+	// Integrations register their actions in their own packages.
 	registry := action.NewRegistry()
+	if err := credactions.Register(registry, store); err != nil {
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
 	confirms := confirm.New()
 	dispatcher := action.NewDispatcher(registry, confirms, audit.New(logger))
 
