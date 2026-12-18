@@ -1,0 +1,37 @@
+{
+  "manifestVersion": 1,
+  "id": "tailscale",
+  "name": "Tailscale",
+  "version": "0.1.0",
+  "description": "Add containers to a Tailscale network.",
+  "requires": [
+    { "capability": "container.exec", "on": ["proxmox.lxc"] },
+    { "capability": "container.device.attach", "on": ["proxmox.lxc"] },
+    { "capability": "container.sidecar", "on": ["docker.container"] }
+  ],
+  "permissions": ["resources.read", "executor.invoke", "credentials.reference", "network.manage"],
+  "actions": [
+    {
+      "id": "join",
+      "label": "Add to Tailscale",
+      "targets": ["proxmox.lxc", "docker.container"],
+      "requires": ["container.exec", "container.device.attach", "container.sidecar"],
+      "input": {
+        "fields": [
+          {
+            "name": "authKey",
+            "label": "Auth key",
+            "type": "credentialRef",
+            "required": true,
+            "credentialKind": "tailscale.authkey"
+          },
+          { "name": "hostname", "label": "Hostname", "type": "string", "maxLength": 63 }
+        ]
+      }
+    }
+  ],
+  "ui": {
+    "navigation": [{ "id": "join", "label": "Tailscale", "icon": "network", "view": "join-form" }],
+    "views": [{ "type": "form", "id": "join-form", "title": "Add to Tailscale", "action": "join" }]
+  }
+}

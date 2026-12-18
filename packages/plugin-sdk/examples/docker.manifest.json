@@ -1,0 +1,74 @@
+{
+  "manifestVersion": 1,
+  "id": "docker",
+  "name": "Docker",
+  "version": "0.1.0",
+  "description": "Manage Docker containers.",
+  "resources": [{ "kind": "docker.container", "label": "Container" }],
+  "provides": [
+    { "capability": "container.exec", "resources": ["docker.container"] },
+    { "capability": "container.sidecar", "resources": ["docker.container"] }
+  ],
+  "permissions": ["resources.read", "resources.write", "executor.invoke"],
+  "actions": [
+    { "id": "start", "label": "Start", "targets": ["docker.container"] },
+    {
+      "id": "stop",
+      "label": "Stop",
+      "targets": ["docker.container"],
+      "destructive": true,
+      "confirm": "Stop this container?"
+    },
+    {
+      "id": "remove",
+      "label": "Remove",
+      "targets": ["docker.container"],
+      "destructive": true,
+      "confirm": "Remove this container permanently?",
+      "input": {
+        "fields": [
+          {
+            "name": "removeVolumes",
+            "label": "Also remove volumes",
+            "type": "boolean",
+            "default": false
+          }
+        ]
+      }
+    }
+  ],
+  "ui": {
+    "navigation": [
+      { "id": "containers", "label": "Containers", "icon": "container", "view": "container-list" }
+    ],
+    "views": [
+      {
+        "type": "table",
+        "id": "container-list",
+        "title": "Containers",
+        "resource": "docker.container",
+        "columns": [
+          { "field": "name", "label": "Name" },
+          { "field": "image", "label": "Image" },
+          { "field": "state", "label": "State" }
+        ],
+        "rowActions": ["start", "stop", "remove"]
+      },
+      {
+        "type": "detail",
+        "id": "container-detail",
+        "title": "Container",
+        "resource": "docker.container",
+        "sections": [
+          {
+            "title": "General",
+            "fields": [
+              { "field": "name", "label": "Name" },
+              { "field": "image", "label": "Image" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
