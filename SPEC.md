@@ -72,7 +72,8 @@ These rules apply to every feature and every plugin:
 - **Fail-fast configuration.** The API validates all environment variables at
   startup and refuses to start on invalid values; the data directory is 0700.
 - **Plugins are isolated** and only get the permissions their manifest declares
-  and the admin approved.
+  and the admin approved. Manifest v1 and the plugin protocol are specified in
+  ADR 0003; action forms have no `secret` field type (use `credentialRef`).
 
 ## Glossary
 
