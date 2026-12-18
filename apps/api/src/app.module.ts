@@ -6,6 +6,7 @@ import { CredentialsModule } from './credentials/credentials.module.js';
 import { DbModule } from './db/db.module.js';
 import { AuditModule } from './audit/audit.module.js';
 import { AuthModule } from './auth/auth.module.js';
+import { PluginsModule } from './plugins/plugins.module.js';
 import { HealthController } from './health/health.controller.js';
 
 @Module({})
@@ -20,6 +21,7 @@ export class AppModule {
         AuditModule,
         ExecutorModule,
         CredentialsModule,
+        PluginsModule,
       ],
       controllers: [HealthController],
     };

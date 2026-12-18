@@ -71,9 +71,9 @@ reasoning are in [docs/decisions](docs/decisions).
 - Jobs use a small job table behind a `JobQueue` interface (no Redis).
 - Layout: `apps/api/src/db` holds the connection (`node:sqlite` via Drizzle, WAL,
   foreign keys on, busy timeout; the file is created with mode 0600), the schema
-  (`schema.sqlite.ts`: `users`, `sessions`, `audit_log`, `jobs`), repository
+  (`schema.sqlite.ts`: `users`, `sessions`, `audit_log`, `jobs`, `plugins`), repository
   interfaces with SQLite implementations (`UserRepository`, `SessionRepository`,
-  `AuditLogRepository`, `JobQueue`) and the `DbModule`. Drizzle is imported only
+  `AuditLogRepository`, `JobQueue`, `PluginRepository`) and the `DbModule`. Drizzle is imported only
   inside this directory.
 - Migrations are generated with `pnpm --filter @orvo/api db:generate` and
   committed under `apps/api/drizzle/`. The API applies pending migrations
@@ -142,7 +142,7 @@ startup and then daily, in batches, and records `audit.retention.cleanup`.
 (`apps/api/src/config`, validated with zod; fail fast with a readable error and
 exit code 1). Other code gets the config injected, never `process.env`.
 Variables (see `.env.example`): `ORVO_API_HOST` (127.0.0.1), `ORVO_API_PORT`
-(4000), `ORVO_DATA_DIR` (./data), `DATABASE_URL` (`file:<ORVO_DATA_DIR>/orvo.db`,
+(4000), `ORVO_DATA_DIR` (./data), `ORVO_PLUGINS_DIR` (`<repo>/plugins`), `DATABASE_URL` (`file:<ORVO_DATA_DIR>/orvo.db`,
 SQLite only), `ORVO_WEB_ORIGIN` (http://127.0.0.1:3000), `ORVO_EXECUTOR_URL`
 (https://127.0.0.1:4100, https only; `http://` is rejected),
 `ORVO_COOKIE_SECURE` (true; `false` only for local plain-http development),
@@ -446,6 +446,42 @@ or not accessible: `upstream_unavailable` (502). Timeout: `upstream_timeout`
 (502). External messages are generic; socket paths, syscall errors and status
 codes appear only in the action log (`reason`). An unreachable daemon at
 start-up is not a start-up error; it is reported per action.
+
+## Plugin host: catalog and approval
+
+`apps/api/src/plugins` (ADR 0003). This part only knows which plugins
+exist and whether the admin allowed them; it starts no process and builds no
+capability registry yet.
+
+- **Discovery** (`PluginCatalogService`): on start-up and on `POST /api/plugins/rescan`
+  every directory below the plugin base directory (`ORVO_PLUGINS_DIR`, default
+  `<repo>/plugins`; configuration only, never a request value) is read. The
+  manifest is `<dir>/manifest.json`, at most 256 KiB, opened without following
+  symlinks, and its real path must stay inside the base directory. It is
+  validated with `parseManifest`; then `checkCapabilityReferences` runs over all
+  valid manifests (duplicate plugin ids, resource kinds owned twice, unresolved
+  `requires`). Every plugin involved in such an error becomes `invalid`.
+- **State** (table `plugins`, key = directory name): `invalid`, `pending-approval`,
+  `approved`, `enabled`, `disabled` (`discovered` is the transient state before
+  validation and is not stored). Vanished directories are kept as `invalid` with
+  `missing = true`. API responses contain the path relative to the base
+  directory only.
+- **Approval**: a new valid plugin is `pending-approval` (also with an empty
+  permission list). `approve` needs the exact set of requested permissions;
+  `deny` leaves the plugin `disabled`. `enable` is only possible from
+  `approved` or from `disabled` while a current approval exists (409 otherwise).
+  Any change of the requested permission set found by a scan clears the
+  approval and puts the plugin back to `pending-approval` (an enabled plugin is
+  thereby disabled). A plugin that becomes valid again after `invalid` is never
+  re-enabled automatically.
+- **Audit**: admin actions are written by the audit interceptor
+  (`plugin.approve`, `plugin.deny`, `plugin.enable`, `plugin.disable`,
+  `plugin.rescan`, target = plugin id). Changes made by a scan are written by the
+  catalog service with actor `null` (`plugin.discover`, `plugin.approval_reset`,
+  `plugin.invalid`, `plugin.missing`, `plugin.recover`); the reset entry lists old
+  and new permissions.
+- Scans and admin actions are serialised in the service; state changes are
+  compare-and-set in the repository.
 
 ## Conventions
 

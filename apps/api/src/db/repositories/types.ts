@@ -188,6 +188,75 @@ export interface JobQueue {
   get(id: string): Promise<Job | undefined>;
 }
 
+export const PLUGIN_STATES = [
+  'discovered',
+  'invalid',
+  'pending-approval',
+  'approved',
+  'enabled',
+  'disabled',
+] as const;
+export type PluginState = (typeof PLUGIN_STATES)[number];
+
+export interface PluginRecord {
+  /** Directory name below the plugin base directory (unique key). */
+  id: string;
+  /** Plugin id from the manifest; null if the manifest could not be read. */
+  pluginId: string | null;
+  name: string | null;
+  version: string | null;
+  state: PluginState;
+  /** Validated manifest; null for invalid plugins. */
+  manifest: Record<string, unknown> | null;
+  manifestHash: string | null;
+  requestedPermissions: string[];
+  /** Null while the plugin was never approved. */
+  approvedPermissions: string[] | null;
+  errors: string[];
+  /** Relative to the plugin base directory. */
+  path: string;
+  /** The directory disappeared from the base directory. */
+  missing: boolean;
+  note: string | null;
+  discoveredAt: Date;
+  updatedAt: Date;
+}
+
+/** Everything a scan determines; the repository adds timestamps. */
+export type PluginUpsert = Omit<PluginRecord, 'discoveredAt' | 'updatedAt'>;
+
+export interface PluginRepository {
+  /** Inserts or fully replaces the row (`discoveredAt` is kept on update). */
+  upsert(plugin: PluginUpsert, now?: Date): Promise<PluginRecord>;
+  findById(id: string): Promise<PluginRecord | undefined>;
+  /** Ordered by id. */
+  list(): Promise<PluginRecord[]>;
+  /**
+   * Changes the state only if the row currently is in one of `from`
+   * (atomic compare-and-set). Returns the updated row or undefined.
+   */
+  setState(
+    id: string,
+    from: readonly PluginState[],
+    to: PluginState,
+    note: string | null,
+    now?: Date,
+  ): Promise<PluginRecord | undefined>;
+  /** Stores the approved permissions and the new state in one step (compare-and-set on `from`). */
+  setApproval(
+    id: string,
+    from: readonly PluginState[],
+    to: PluginState,
+    approvedPermissions: string[] | null,
+    note: string | null,
+    now?: Date,
+  ): Promise<PluginRecord | undefined>;
+  /** Removes all rows (tests, maintenance). */
+  reset(): Promise<void>;
+}
+
+export const PLUGIN_REPOSITORY = Symbol('PLUGIN_REPOSITORY');
+
 export const USER_REPOSITORY = Symbol('USER_REPOSITORY');
 export const SESSION_REPOSITORY = Symbol('SESSION_REPOSITORY');
 export const AUDIT_LOG_REPOSITORY = Symbol('AUDIT_LOG_REPOSITORY');

@@ -8,6 +8,8 @@ export interface AppConfig {
   port: number;
   /** Absolute path of the data directory. */
   dataDir: string;
+  /** Absolute path of the plugin base directory (ADR 0003); only configuration decides it. */
+  pluginsDir: string;
   /** SQLite URL with an absolute path (`file:/abs/path`). */
   databaseUrl: string;
   /** Origin allowed for CORS / cookies. */
@@ -72,6 +74,7 @@ export function loadConfig(
     host: raw.ORVO_API_HOST,
     port: raw.ORVO_API_PORT,
     dataDir,
+    pluginsDir: resolveFilePath(raw.ORVO_PLUGINS_DIR ?? 'plugins', baseDir),
     databaseUrl,
     webOrigin: new URL(raw.ORVO_WEB_ORIGIN).origin,
     cookieSecure: raw.ORVO_COOKIE_SECURE,

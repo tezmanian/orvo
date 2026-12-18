@@ -92,3 +92,36 @@ export const jobs = sqliteTable(
   },
   (table) => [index('jobs_status_run_at_idx').on(table.status, table.runAt)],
 );
+
+/**
+ * Plugin catalog (ADR 0003). One row per directory below the plugin base
+ * directory; `id` is the directory name (unique even if two manifests claim
+ * the same plugin id). `path` is relative to the base directory.
+ */
+export const plugins = sqliteTable('plugins', {
+  id: text('id').primaryKey(),
+  /** Plugin id from the manifest; null if the manifest could not be read. */
+  pluginId: text('plugin_id'),
+  name: text('name'),
+  version: text('version'),
+  /** `discovered`, `invalid`, `pending-approval`, `approved`, `enabled` or `disabled`. */
+  state: text('state').notNull(),
+  /** Validated manifest as JSON text; null for invalid plugins. */
+  manifest: text('manifest'),
+  /** SHA-256 of the manifest file bytes; null if the file could not be read. */
+  manifestHash: text('manifest_hash'),
+  /** JSON array of permissions the manifest asks for. */
+  requestedPermissions: text('requested_permissions').notNull(),
+  /** JSON array of permissions the admin approved; null while never approved. */
+  approvedPermissions: text('approved_permissions'),
+  /** JSON array of human-readable validation errors. */
+  errors: text('errors').notNull(),
+  /** Relative path of the plugin directory (never absolute). */
+  path: text('path').notNull(),
+  /** 1 = the directory disappeared from the base directory. */
+  missing: integer('missing').notNull().default(0),
+  /** Short system or admin note, e.g. why a plugin was disabled. */
+  note: text('note'),
+  discoveredAt: integer('discovered_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
