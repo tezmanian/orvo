@@ -23,7 +23,7 @@ reasoning are in [docs/decisions](docs/decisions).
 | --------------------- | ----------------- | -------------------------------------------------------------------------- |
 | `apps/web`            | TypeScript, Next  | UI only. Renders core pages and generic plugin views. Calls the API.       |
 | `apps/api`            | TypeScript, Nest  | Sessions, users/roles, audit log, plugin host, job queue, API for the UI.  |
-| `packages/plugin-sdk` | TypeScript        | Plugin manifest schema and types shared by API and plugins.                |
+| `packages/plugin-sdk` | TypeScript        | Plugin manifest v1 (zod + JSON Schema) shared by API and plugins.          |
 | `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). Added by tickets.               |
 | `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs. |
 
@@ -37,7 +37,9 @@ reasoning are in [docs/decisions](docs/decisions).
    npm dependency in web or api must not be able to read credentials.
 3. **executor → upstream**: least-privilege tokens per integration.
 4. **Plugins**: run as separate processes, talk to the core through a narrow
-   API, and only get declared + approved permissions.
+   API (JSON-RPC 2.0, see ADR 0003), and only get declared + approved
+   permissions. The manifest JSON Schema is
+   `packages/plugin-sdk/schema/manifest.v1.schema.json`.
 
 ## Data
 

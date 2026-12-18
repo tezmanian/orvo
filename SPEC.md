@@ -70,7 +70,8 @@ These rules apply to every feature and every plugin:
 - **Least privilege** for all upstream credentials (scoped Proxmox API tokens,
   Kubernetes RBAC roles, read-only UniFi users where possible).
 - **Plugins are isolated** and only get the permissions their manifest declares
-  and the admin approved.
+  and the admin approved. Manifest v1 and the plugin protocol are specified in
+  ADR 0003; action forms have no `secret` field type (use `credentialRef`).
 
 ## Glossary
 
