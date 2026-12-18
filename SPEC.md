@@ -60,6 +60,16 @@ These rules apply to every feature and every plugin:
   is via VPN.
 - **Authentication is mandatory**, with a second factor (TOTP or passkey) for
   the admin. No anonymous read access.
+  Details (ADR 0010): the first admin is created with a one-time setup token
+  from the API log (`POST /api/auth/setup`, valid 60 minutes by default,
+  disabled once a user exists). Login needs password (Argon2id) and a TOTP
+  code (RFC 6238); until TOTP enrolment is complete every endpoint except the
+  enrolment endpoints answers 403. Sessions are server-side with an idle
+  timeout (30 minutes) and an absolute timeout (12 hours), the cookie is
+  `httpOnly`, `SameSite=Strict` and `Secure`. State-changing requests need a
+  CSRF token and the web origin. Failed logins are rate limited per user and per
+  IP with exponential backoff (HTTP 429). Roles: `viewer` < `operator` <
+  `admin`; every endpoint is closed by default.
 - **API to executor is mutual TLS only** (TLS 1.3, per-identity keys, deny list
   for revoked certificates, no shared static secrets).
 - **Credentials live only in the executor** (Proxmox tokens, Docker socket,

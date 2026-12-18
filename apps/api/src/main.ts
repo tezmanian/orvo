@@ -14,6 +14,13 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule.forRoot(config), { abortOnError: false });
   app.setGlobalPrefix('api');
   app.enableShutdownHooks();
+  // Only the web UI may call the API from a browser; cookies need credentials.
+  app.enableCors({
+    origin: config.webOrigin,
+    credentials: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+    allowedHeaders: ['Content-Type', 'X-CSRF-Token'],
+  });
 
   // Host defaults to 127.0.0.1: Orvo is a LAN/VPN-only tool and must never be
   // exposed to the internet directly (see SPEC.md, "Security baseline").

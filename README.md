@@ -42,6 +42,24 @@ root). There is no database container; PostgreSQL support follows in a later
 ticket. The API applies pending database migrations (`apps/api/drizzle`) on start-up; to run them manually use `pnpm --filter @orvo/api db:migrate`, and after changing `schema.sqlite.ts` create a migration with `pnpm --filter @orvo/api db:generate` and commit it. `node:sqlite` is experimental in Node 22 and prints a warning at start-up (ADR 0005). Note: the API reads real environment variables; export the values from
 `.env` (e.g. `set -a; . ./.env; set +a`) before starting.
 
+## First login (admin account)
+
+On the first start, while no user exists, the API prints a one-time setup token
+to its log (valid 60 minutes, `ORVO_SETUP_TOKEN_MINUTES`; after expiry restart
+the API to get a new one). Create the admin with it, then log in and enrol
+TOTP:
+
+```sh
+curl -X POST http://127.0.0.1:4000/api/auth/setup -H 'Content-Type: application/json' \
+  -d '{"token":"<token from the log>","username":"admin","password":"<at least 12 characters>"}'
+```
+
+The endpoint is disabled as soon as a user exists. After `POST /api/auth/login`
+only the enrolment endpoints work until `POST /api/auth/totp/enroll` (shows the
+secret and otpauth URI once) and `POST /api/auth/totp/verify` succeeded. For
+local development over plain http set `ORVO_COOKIE_SECURE=false` (the default
+`true` marks the session cookie `Secure`). Details: ADR 0010.
+
 ## First run (executor PKI)
 
 The executor and the API talk over mutual TLS, so the executor PKI must exist

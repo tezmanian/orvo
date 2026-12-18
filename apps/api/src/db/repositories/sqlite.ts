@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, isNull, lt, lte, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { type DatabaseHandle, type OrmDatabase } from '../database.js';
 import { auditLog, jobs, sessions, users } from '../schema.sqlite.js';
@@ -37,6 +37,9 @@ function toUser(row: typeof users.$inferSelect): User {
     passwordHash: row.passwordHash,
     role: row.role,
     disabled: row.disabled !== 0,
+    totpSecretEnc: row.totpSecretEnc,
+    totpEnabled: row.totpEnabled !== 0,
+    totpLastStep: row.totpLastStep,
     createdAt: new Date(row.createdAt),
     updatedAt: new Date(row.updatedAt),
   };
@@ -119,6 +122,57 @@ export class SqliteUserRepository implements UserRepository {
 
   async count(): Promise<number> {
     return this.orm.$count(users);
+  }
+
+  async createIfEmpty(user: NewUser, now = new Date()): Promise<User | undefined> {
+    const ms = now.getTime();
+    const row = this.orm.transaction((tx) => {
+      if (tx.select({ id: users.id }).from(users).limit(1).get() !== undefined) {
+        return undefined;
+      }
+      return tx
+        .insert(users)
+        .values({ ...user, disabled: 0, createdAt: ms, updatedAt: ms })
+        .returning()
+        .get();
+    });
+    return row && toUser(row);
+  }
+
+  async setPendingTotpSecret(id: string, secretEnc: string, now = new Date()): Promise<boolean> {
+    const rows = this.orm
+      .update(users)
+      .set({ totpSecretEnc: secretEnc, updatedAt: now.getTime() })
+      .where(and(eq(users.id, id), eq(users.totpEnabled, 0)))
+      .returning({ id: users.id })
+      .all();
+    return rows.length > 0;
+  }
+
+  async enableTotp(id: string, step: number, now = new Date()): Promise<boolean> {
+    const rows = this.orm
+      .update(users)
+      .set({ totpEnabled: 1, totpLastStep: step, updatedAt: now.getTime() })
+      .where(and(eq(users.id, id), eq(users.totpEnabled, 0), isNotNull(users.totpSecretEnc)))
+      .returning({ id: users.id })
+      .all();
+    return rows.length > 0;
+  }
+
+  async consumeTotpStep(id: string, step: number, now = new Date()): Promise<boolean> {
+    const rows = this.orm
+      .update(users)
+      .set({ totpLastStep: step, updatedAt: now.getTime() })
+      .where(
+        and(
+          eq(users.id, id),
+          eq(users.totpEnabled, 1),
+          or(isNull(users.totpLastStep), lt(users.totpLastStep, step)),
+        ),
+      )
+      .returning({ id: users.id })
+      .all();
+    return rows.length > 0;
   }
 
   async setDisabled(id: string, disabled: boolean, now = new Date()): Promise<boolean> {

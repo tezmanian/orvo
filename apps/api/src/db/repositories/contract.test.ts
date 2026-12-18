@@ -63,6 +63,45 @@ describe('UserRepository', () => {
     await expect(repos.users.create(newUser('u2'))).rejects.toThrow();
   });
 
+  it('creates the first user only while the table is empty', async () => {
+    const first = await repos.users.createIfEmpty(newUser('u1', 'alice'), t0);
+    expect(first).toMatchObject({ username: 'alice', totpEnabled: false, totpSecretEnc: null });
+    expect(await repos.users.createIfEmpty(newUser('u2', 'bob'), t0)).toBeUndefined();
+    expect(await repos.users.count()).toBe(1);
+  });
+
+  it('handles the TOTP lifecycle: pending secret, enable, replay protection', async () => {
+    await repos.users.create(newUser(), t0);
+    // Not enabled without a pending secret; replay protection needs an enabled TOTP.
+    expect(await repos.users.enableTotp('u1', 5, t0)).toBe(false);
+    expect(await repos.users.consumeTotpStep('u1', 5, t0)).toBe(false);
+
+    expect(await repos.users.setPendingTotpSecret('u1', 'enc1', t0)).toBe(true);
+    expect(await repos.users.setPendingTotpSecret('u1', 'enc2', at(1))).toBe(true);
+    expect(await repos.users.setPendingTotpSecret('ghost', 'x', t0)).toBe(false);
+    expect(await repos.users.findById('u1')).toMatchObject({
+      totpSecretEnc: 'enc2',
+      totpEnabled: false,
+      totpLastStep: null,
+    });
+
+    expect(await repos.users.enableTotp('u1', 10, at(2))).toBe(true);
+    expect(await repos.users.enableTotp('u1', 11, at(3))).toBe(false);
+    // A secret cannot be replaced once TOTP is enabled.
+    expect(await repos.users.setPendingTotpSecret('u1', 'enc3', at(4))).toBe(false);
+    expect(await repos.users.findById('u1')).toMatchObject({
+      totpSecretEnc: 'enc2',
+      totpEnabled: true,
+      totpLastStep: 10,
+    });
+
+    expect(await repos.users.consumeTotpStep('u1', 10, at(5))).toBe(false);
+    expect(await repos.users.consumeTotpStep('u1', 9, at(5))).toBe(false);
+    expect(await repos.users.consumeTotpStep('u1', 11, at(5))).toBe(true);
+    expect(await repos.users.consumeTotpStep('u1', 11, at(6))).toBe(false);
+    expect((await repos.users.findById('u1'))?.totpLastStep).toBe(11);
+  });
+
   it('disables users', async () => {
     await repos.users.create(newUser(), t0);
     expect(await repos.users.setDisabled('u1', true, at(1000))).toBe(true);

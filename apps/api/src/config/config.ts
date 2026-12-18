@@ -12,6 +12,14 @@ export interface AppConfig {
   databaseUrl: string;
   /** Origin allowed for CORS / cookies. */
   webOrigin: string;
+  /** Session cookie gets the `Secure` attribute (false only for local http development). */
+  cookieSecure: boolean;
+  /** Session idle timeout in milliseconds. */
+  sessionIdleMs: number;
+  /** Absolute session lifetime in milliseconds. */
+  sessionMaxMs: number;
+  /** Lifetime of the first-start setup token in milliseconds. */
+  setupTokenTtlMs: number;
   /** https origin of the executor (mutual TLS only). */
   executorUrl: string;
   /** Absolute paths of the mTLS material used by the ExecutorClient. */
@@ -64,6 +72,10 @@ export function loadConfig(
     dataDir,
     databaseUrl,
     webOrigin: new URL(raw.ORVO_WEB_ORIGIN).origin,
+    cookieSecure: raw.ORVO_COOKIE_SECURE,
+    sessionIdleMs: raw.ORVO_SESSION_IDLE_MINUTES * 60_000,
+    sessionMaxMs: raw.ORVO_SESSION_MAX_HOURS * 3_600_000,
+    setupTokenTtlMs: raw.ORVO_SETUP_TOKEN_MINUTES * 60_000,
     executorUrl: raw.ORVO_EXECUTOR_URL,
     executorClientCert: resolveOptional(
       raw.ORVO_EXECUTOR_CLIENT_CERT,
