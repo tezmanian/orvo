@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/tezmanian/orvo/services/executor/internal/action"
@@ -26,14 +27,19 @@ const (
 	maxResponseBytes int64 = 8 << 20
 )
 
-// Client is a read-only Docker Engine API client for one endpoint. It has no
-// way to send anything but GET requests to fixed paths: the only request
-// method is get, and the paths are built by the three methods below.
+// Client is a Docker Engine API client for one endpoint. It has no generic
+// request method: reads go through get (GET only), the only mutating call is
+// post, reachable only through StartContainer, StopContainer and
+// RestartContainer with fixed paths. Logs are streamed by StreamLogs (GET).
 type Client struct {
 	base    string
 	http    *http.Client
 	timeout time.Duration
 	maxBody int64
+
+	// Stream limits (see logs.go). Executor-side only, not caller-controlled.
+	maxStreamDuration time.Duration
+	maxStreamBytes    int64
 }
 
 // NewClient builds a client for a validated endpoint.
@@ -76,6 +82,9 @@ func NewClient(ep Endpoint) (*Client, error) {
 		http:    &http.Client{Transport: rt},
 		timeout: ep.timeout(),
 		maxBody: maxResponseBytes,
+
+		maxStreamDuration: maxLogStreamDuration,
+		maxStreamBytes:    maxLogStreamBytes,
 	}, nil
 }
 
@@ -187,4 +196,79 @@ func mapTransportError(ctx context.Context, err error) *action.Error {
 		return &action.Error{Code: action.CodeUpstreamTimeout, Message: "docker endpoint timed out", Reason: err.Error()}
 	}
 	return unavailable(err.Error())
+}
+
+// stopTimeoutSeconds is the grace period Docker gives a container to stop
+// (query parameter t of stop and restart). It is fixed here and never comes
+// from the caller.
+const stopTimeoutSeconds = 10
+
+// Container verbs. These are the only paths post may reach.
+const (
+	verbStart   = "start"
+	verbStop    = "stop"
+	verbRestart = "restart"
+)
+
+// StartContainer sends POST /containers/{id}/start.
+func (c *Client) StartContainer(ctx context.Context, id string) error {
+	return c.containerVerb(ctx, id, verbStart)
+}
+
+// StopContainer sends POST /containers/{id}/stop?t=10.
+func (c *Client) StopContainer(ctx context.Context, id string) error {
+	return c.containerVerb(ctx, id, verbStop)
+}
+
+// RestartContainer sends POST /containers/{id}/restart?t=10.
+func (c *Client) RestartContainer(ctx context.Context, id string) error {
+	return c.containerVerb(ctx, id, verbRestart)
+}
+
+// containerVerb builds the fixed path of one of the three container verbs.
+// The identifier is validated by the action schema and path-escaped here.
+func (c *Client) containerVerb(ctx context.Context, id, verb string) error {
+	var q url.Values
+	switch verb {
+	case verbStart:
+	case verbStop, verbRestart:
+		q = url.Values{"t": {strconv.Itoa(stopTimeoutSeconds)}}
+	default:
+		return &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "unsupported container verb"}
+	}
+	// Docker waits up to t seconds for the container, so the request may take
+	// longer than a plain read.
+	timeout := c.timeout + stopTimeoutSeconds*time.Second
+	return c.post(ctx, "/containers/"+url.PathEscape(id)+"/"+verb, q, timeout)
+}
+
+// post is the only function that sends a mutating request. It sends POST
+// without a body to a path built by containerVerb. 204 and 304 (already in
+// the requested state) are success.
+func (c *Client) post(ctx context.Context, path string, query url.Values, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	u := c.base + "/" + apiVersion + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u, nil)
+	if err != nil {
+		return &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "build request: " + err.Error()}
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return mapTransportError(ctx, err)
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, c.maxBody))
+
+	switch resp.StatusCode {
+	case http.StatusNoContent, http.StatusNotModified:
+		return nil
+	case http.StatusNotFound:
+		return &action.Error{Code: action.CodeNotFound, Message: "not found", Reason: "docker returned 404 for " + path}
+	}
+	return &action.Error{Code: action.CodeUpstreamError, Message: "docker endpoint returned an error", Reason: fmt.Sprintf("docker returned status %d for %s", resp.StatusCode, path)}
 }

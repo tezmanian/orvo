@@ -30,6 +30,11 @@ type Spec struct {
 	Schema      Schema
 	Handler     Handler
 
+	// StreamHandler is set instead of Handler for streaming actions. They run
+	// through Dispatcher.OpenStream (POST /actions/stream) and never through
+	// Execute.
+	StreamHandler StreamHandler
+
 	// MaxParamsBytes overrides the default params size limit
 	// (action.MaxParamsBytes) for this action. 0 keeps the default; the value
 	// must not exceed MaxParamsBytesCeiling.
@@ -78,8 +83,8 @@ func (r *Registry) Register(s Spec) error {
 	if !s.MinRole.Valid() {
 		return fmt.Errorf("action %q: invalid minimum role", s.Name)
 	}
-	if s.Handler == nil {
-		return fmt.Errorf("action %q: handler required", s.Name)
+	if (s.Handler == nil) == (s.StreamHandler == nil) {
+		return fmt.Errorf("action %q: exactly one of Handler and StreamHandler required", s.Name)
 	}
 	if s.MaxParamsBytes < 0 || s.MaxParamsBytes > MaxParamsBytesCeiling {
 		return fmt.Errorf("action %q: params limit must be between 0 and %d", s.Name, MaxParamsBytesCeiling)

@@ -18,3 +18,4 @@ Consequences.
 | 0008 | [Executor serves mutual TLS only](0008-executor-mtls-only.md)                                            | Accepted |
 | 0009 | [Executor action registry, authorisation and confirmation tokens](0009-executor-action-authorisation.md) | Accepted |
 | 0010 | [Authentication: local accounts, sessions and TOTP](0010-authentication.md)                              | Accepted |
+| 0011 | [Executor streaming actions and Docker container control](0011-executor-streaming-actions.md)            | Accepted |

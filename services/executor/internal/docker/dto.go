@@ -163,6 +163,7 @@ type engineInspect struct {
 	Config  struct {
 		Image  string            `json:"Image"`
 		Labels map[string]string `json:"Labels"`
+		Tty    bool              `json:"Tty"`
 	} `json:"Config"`
 	State struct {
 		Status     string `json:"Status"`
@@ -378,4 +379,13 @@ func appendPort(ports []Port, p Port) []Port {
 		return ports
 	}
 	return append(ports, p)
+}
+
+// ContainerActionResult is the answer to start, stop and restart. State is
+// the state the action brings the container into ("running" or "stopped");
+// Docker's own response is never passed through.
+type ContainerActionResult struct {
+	ID     string `json:"id"`
+	Action string `json:"action"`
+	State  string `json:"state"`
 }

@@ -206,11 +206,14 @@ JSON fields rejected):
 
 - `POST /actions`: envelope `{user, role, action, target, params?,
 confirmationToken?}`, the only execution endpoint. Answer `{result}`.
+- `POST /actions/stream`: same envelope and checks, for streaming actions only
+  (see "Streaming actions" below). Non-streaming actions are rejected here and
+  streaming actions on `/actions`.
 - `POST /confirmations`: `{user, role, action, target}`. The API calls it only
   after the user confirmed in the UI. The action must exist, be `destructive`
   and be allowed for the role. Answer `{token, expiresAt}`.
 
-**Check order** in `/actions`: envelope, action lookup, role, params, then (for
+**Check order** in `/actions` and `/actions/stream` (one shared function): envelope, action lookup, role, params, then (for
 destructive actions) the confirmation token, then the handler. The token is
 consumed only after role and params passed.
 
@@ -282,25 +285,69 @@ confirmation token. Secrets only travel in the request params; the action log
 never contains params, and error messages never echo values. Backup: see
 `docs/backup-credentials.md`.
 
-## Docker integration (read-only)
+## Docker integration
 
 `services/executor/internal/docker` talks to the Docker Engine API with the
 standard library only (no Docker SDK). Docker access is effectively root on the
-host, so it exists only in the executor. This ticket is **read-only**: no
-mutating Docker call exists.
+host, so it exists only in the executor. Mutating calls are limited to three fixed paths (see "Client").
 
-**Actions** (all `viewer`, not destructive; the target is the endpoint name):
+**Actions** (the target is the endpoint name). Read actions need `viewer`, are not
+destructive:
 
 - `docker.host.info` (no params) -> `HostInfo`
 - `docker.container.list` (`all`: bool) -> `{containers: ContainerSummary[]}`
 - `docker.container.inspect` (`id`: container ID or name, max 128 characters,
   `^[A-Za-z0-9][A-Za-z0-9_.-]*$`) -> `ContainerDetail`
+- `docker.container.start` (`id` as above; `operator`) -> `{id, action, state}`
+- `docker.container.stop` and `docker.container.restart` (`id`; `operator`,
+  `destructive`: confirmation token required) -> `{id, action, state}`. `state`
+  is the state the action brings the container into (`running` or `stopped`).
+- `docker.container.logs` (`viewer`, streaming): `id`; `follow` (bool, default
+  false); `tail` (integer 0..5000, default 100, so never unbounded); `since`
+  (Unix seconds, 0..4102444800, optional).
 
-**Client.** Only `GET` to the fixed paths `/v1.41/info`, `/v1.41/containers/json`
-and `/v1.41/containers/{id}/json`; the identifier is validated by the schema and
-path-escaped. A test proves that only GET requests reach the fake daemon and
-that the sources contain no mutating method. Per-endpoint timeout (default 10 s,
-max 120 s) and a response limit of 8 MiB.
+**Client.** `GET` to the fixed paths `/v1.41/info`, `/v1.41/containers/json`,
+`/v1.41/containers/{id}/json` and `/v1.41/containers/{id}/logs`, and `POST` to
+exactly `/v1.41/containers/{id}/start`, `/stop?t=10` and `/restart?t=10`. The
+identifier is validated by the schema and path-escaped; the stop timeout `t` is
+fixed in the executor, not a parameter. A test pins every allowed
+method/path combination and fails on any other request, and a source test allows
+`MethodPost` only once, in `post`. Status 204 and 304 (already in the requested
+state) are success, 404 is `not_found`, other statuses `upstream_error`.
+Per-endpoint timeout (default 10 s, max 120 s) and a response limit of 8 MiB;
+stop and restart get the stop grace period (10 s) added to the timeout.
+
+**Streaming actions** (ADR 0011). `docker.container.logs` answers on
+`POST /actions/stream` with chunked NDJSON (`application/x-ndjson`), one JSON
+object per line, flushed after every line:
+
+```
+{"stream":"stdout","ts":"2024-01-02T03:04:05.123456789Z","line":"..."}
+{"stream":"stderr","line":"..."}
+{"end":{"reason":"completed"}}
+```
+
+`reason` is `completed`, `max_duration` or `max_bytes`. If the stream fails
+after the first byte, the last line is `{"error":{"code":"upstream_error"}}`
+(code only). Errors before the first byte (`not_found`, `forbidden`,
+`invalid_params`, ...) are normal JSON errors with a status code. The executor
+demultiplexes Docker's stdout/stderr format (8-byte header, big-endian length;
+frames may be split across reads or hold several lines) and sends raw streams of
+containers with a TTY as `stdout`. A frame over 1 MiB or an unknown frame type is
+an `upstream_error`; lines over 64 KiB are split.
+
+Limits are constants in the executor and cannot be raised by the caller: 5
+minutes maximum duration, 16 MiB of line data per stream. Frames are written
+synchronously with a 15 s write deadline per frame (backpressure: a slow client
+blocks the read from Docker; a stalled client ends the stream). A client
+disconnect, write failure, deadline or limit cancels the request to Docker and
+closes the connection. The client timeout does not apply to streams.
+
+**Audit of streams.** A `stream_start` entry once all checks passed and a
+`stream_end` entry with `outcome`, `duration_ms`, `bytes` and `end_reason`
+(`completed`, `max_duration`, `max_bytes`, `client_disconnect`,
+`write_failed`). Log lines and parameter values never appear in the executor log
+or the action log.
 
 **DTOs.** Responses are mapped to stable structs; raw Engine JSON never leaves
 the executor. `Config.Env`, `Cmd`, `Entrypoint` and `Args` are never mapped

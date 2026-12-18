@@ -471,3 +471,149 @@ func TestUpstreamFailureIsLoggedAsErrorWithReason(t *testing.T) {
 		}
 	}
 }
+
+type sliceWriter struct{ frames []Frame }
+
+func (s *sliceWriter) WriteFrame(f Frame) error {
+	s.frames = append(s.frames, f)
+	return nil
+}
+
+func registerStreams(t *testing.T, f *fixture) {
+	t.Helper()
+	h := func(_ context.Context, c Call, w StreamWriter) (string, error) {
+		f.calls++
+		if err := w.WriteFrame(Frame{Stream: "stdout", Line: "SECRET-LOG-LINE"}); err != nil {
+			return EndWriteFailed, nil
+		}
+		return EndCompleted, nil
+	}
+	schema := Schema{{Name: "name", Type: String, Required: true, MaxLen: 8, Pattern: regexp.MustCompile(`^[a-z]+$`)}}
+	for _, s := range []Spec{
+		{Name: "test.stream.read", MinRole: RoleViewer, Schema: schema, StreamHandler: h},
+		{Name: "test.stream.wipe", MinRole: RoleOperator, Destructive: true, Schema: schema, StreamHandler: h},
+	} {
+		if err := f.reg.Register(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func openBody(e Envelope) *strings.Reader {
+	b, _ := json.Marshal(e)
+	return strings.NewReader(string(b))
+}
+
+func TestRegisterStreamHandlerRules(t *testing.T) {
+	h := func(context.Context, Call) (any, error) { return nil, nil }
+	sh := func(context.Context, Call, StreamWriter) (string, error) { return "", nil }
+	r := NewRegistry()
+	if err := r.Register(Spec{Name: "a.b.c", MinRole: RoleViewer, StreamHandler: sh}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(Spec{Name: "a.b.d", MinRole: RoleViewer, Handler: h, StreamHandler: sh}); err == nil {
+		t.Error("Handler and StreamHandler together were accepted")
+	}
+	if err := r.Register(Spec{Name: "a.b.e", MinRole: RoleViewer}); err == nil {
+		t.Error("spec without any handler was accepted")
+	}
+	if err := r.Register(Spec{Name: "a.b.f", MinRole: RoleViewer, StreamHandler: sh, Schema: Schema{{Name: "url", Type: Bool}}}); err == nil {
+		t.Error("forbidden parameter name was accepted for a streaming action")
+	}
+}
+
+func TestOpenStreamRunsSameChecks(t *testing.T) {
+	f := newFixture(t)
+	registerStreams(t, f)
+	ctx := context.Background()
+
+	open := func(e Envelope) (*Stream, error) { return f.d.OpenStream(ctx, openBody(e)) }
+
+	_, err := open(env("viewer", "test.stream.x", `{"name":"a"}`, ""))
+	wantCode(t, err, CodeUnknownAction)
+	_, err = open(env("viewer", "test.stream.wipe", `{"name":"a"}`, ""))
+	wantCode(t, err, CodeForbidden)
+	_, err = open(env("operator", "test.stream.read", `{"name":"A"}`, ""))
+	wantCode(t, err, CodeInvalidParams)
+	_, err = open(env("operator", "test.stream.wipe", `{"name":"a"}`, ""))
+	wantCode(t, err, CodeConfirmationRequired)
+	_, err = open(env("operator", "test.stream.wipe", `{"name":"a"}`, "bogus"))
+	wantCode(t, err, CodeConfirmationInvalid)
+	// Wrong kind of action for the endpoint.
+	_, err = open(env("viewer", "test.thing.list", `{"name":"a"}`, ""))
+	wantCode(t, err, CodeInvalidRequest)
+	_, err = f.d.Execute(ctx, env("viewer", "test.stream.read", `{"name":"a"}`, ""))
+	wantCode(t, err, CodeInvalidRequest)
+	if f.calls != 0 {
+		t.Fatalf("handler ran %d times", f.calls)
+	}
+
+	// A valid token is consumed on open and cannot be reused.
+	tok, _, err := f.store.Issue("u1", "test.stream.wipe", "t1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open(env("operator", "test.stream.wipe", `{"name":"a"}`, tok)); err != nil {
+		t.Fatal(err)
+	}
+	_, err = open(env("operator", "test.stream.wipe", `{"name":"a"}`, tok))
+	wantCode(t, err, CodeConfirmationInvalid)
+}
+
+func TestStreamAudit(t *testing.T) {
+	f := newFixture(t)
+	registerStreams(t, f)
+	st, err := f.d.OpenStream(context.Background(), openBody(env("viewer", "test.stream.read", `{"name":"secretp"}`, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &sliceWriter{}
+	reason, err := st.Run(context.Background(), w)
+	if err != nil || reason != EndCompleted || len(w.frames) != 1 {
+		t.Fatalf("reason = %q, err = %v, frames = %d", reason, err, len(w.frames))
+	}
+	out := f.logs.String()
+	if strings.Contains(out, "SECRET-LOG-LINE") || strings.Contains(out, "secretp") {
+		t.Fatalf("audit log leaks content: %s", out)
+	}
+	var start, end map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		var m map[string]any
+		if err := json.Unmarshal([]byte(line), &m); err != nil {
+			t.Fatal(err)
+		}
+		switch m["event"] {
+		case "stream_start":
+			start = m
+		case "stream_end":
+			end = m
+		}
+	}
+	if start == nil || end == nil {
+		t.Fatalf("missing start or end entry: %s", out)
+	}
+	if start["outcome"] != "ok" || end["outcome"] != "ok" || end["end_reason"] != EndCompleted ||
+		end["bytes"] != float64(len("SECRET-LOG-LINE")) || end["action"] != "test.stream.read" {
+		t.Fatalf("entries: %v / %v", start, end)
+	}
+}
+
+func TestStreamHandlerErrorIsGenericAndAudited(t *testing.T) {
+	f := newFixture(t)
+	bad := func(context.Context, Call, StreamWriter) (string, error) { return "", errors.New("boom with details") }
+	if err := f.reg.Register(Spec{Name: "test.stream.bad", MinRole: RoleViewer, StreamHandler: bad}); err != nil {
+		t.Fatal(err)
+	}
+	st, err := f.d.OpenStream(context.Background(), openBody(env("viewer", "test.stream.bad", "", "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.Run(context.Background(), &sliceWriter{})
+	wantCode(t, err, CodeInternal)
+	if strings.Contains(PublicError(err).Message, "boom") {
+		t.Fatal("handler error leaked")
+	}
+	if !strings.Contains(f.logs.String(), `"event":"stream_end"`) || !strings.Contains(f.logs.String(), `"outcome":"error"`) {
+		t.Fatalf("log = %s", f.logs.String())
+	}
+}
