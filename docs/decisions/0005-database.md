@@ -51,3 +51,26 @@ possible later without rewriting features.
   fallback driver.
 - Adding PostgreSQL later means: second schema file, migrations, a driver, and
   running the contract tests in CI against both - no feature changes.
+
+## Addendum 2026-12-18: implementation details of the database layer
+
+1. `drizzle-orm/node-sqlite` only exists in the Drizzle 1.0 line.
+   `drizzle-orm` and `drizzle-kit` are pinned to an exact 1.0 release candidate
+   (`1.0.0-rc.N`; no beta, no tagged preview build) that satisfies
+   `minimumReleaseAge` (3 days). All Drizzle imports stay inside
+   `apps/api/src/db`, so the driver remains replaceable (fallback see above).
+2. `drizzle-kit` pulls in `esbuild`, which has a postinstall script. It is not
+   allowed: `esbuild: false` in `allowBuilds` (the prebuilt binary comes from
+   optional dependencies). `drizzle-kit` is a devDependency only.
+3. Besides `users`, `sessions` and `audit_log`, the layer includes a `jobs`
+   table and a `JobQueue` interface with a SQLite implementation (enqueue,
+   claim the next due job, complete, fail with retry/backoff), covered by
+   contract tests. There is no worker loop beyond what the tests need.
+4. Migrations run automatically and idempotently on API start (homelab: no
+   extra step). The migrations folder is resolved relative to the package, not
+   the cwd. `db:migrate` remains available as a script for manual use.
+5. `/api/health` returns HTTP 503 with
+   `{status:"error", service:"api", db:"error"}` when the database check
+   fails, otherwise 200 with `db:"ok"`, so container health checks work.
+6. The database file is created with mode 0600; values of `DATABASE_URL` are
+   never included in error messages (ADR 0007).
