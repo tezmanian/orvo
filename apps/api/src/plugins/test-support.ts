@@ -378,6 +378,27 @@ export const dockerManifest = (over: Record<string, unknown> = {}): Record<strin
   ...over,
 });
 
+/** Fake plugin that acts on UniFi devices through the executor. */
+export const unifiManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-unifi',
+  name: 'Fake unifi',
+  version: '0.1.0',
+  resources: [{ kind: 'unifi.device', label: 'Device' }],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['unifi.device'] },
+    {
+      id: 'restart',
+      label: 'Restart',
+      targets: ['unifi.device'],
+      destructive: true,
+      confirm: 'Restart this device?',
+    },
+  ],
+  ...over,
+});
+
 /** Mocked executor client: every method is a spy; nothing leaves the process. */
 export function mockExecutor() {
   const container = { id: 'c1', name: 'web', state: 'running' };
@@ -388,6 +409,18 @@ export function mockExecutor() {
     stopContainer: vi.fn().mockResolvedValue({ id: 'c1', action: 'stop' }),
     restartContainer: vi.fn().mockResolvedValue({ id: 'c1', action: 'restart' }),
     requestConfirmation: vi.fn().mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    listUnifiSites: vi.fn().mockResolvedValue({ sites: [{ id: 's1', name: 'default' }] }),
+    listUnifiDevices: vi.fn().mockResolvedValue({ site: 'default', devices: [] }),
+    listUnifiClients: vi.fn().mockResolvedValue({ site: 'default', clients: [] }),
+    requestUnifiRestartConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    restartUnifiDevice: vi.fn().mockResolvedValue({
+      site: 'default',
+      mac: 'aa:bb:cc:dd:ee:01',
+      action: 'restart',
+      state: 'restarting',
+    }),
   };
 }
 
