@@ -883,6 +883,62 @@ action, host, args }` with `action` from the fixed list
   service writes these entries itself. Input values are never audited. A failed audit write is
   logged and does not fail the call (fail open, ADR 0012).
 
+## Web design system
+
+`apps/web` uses the Orvo design tokens defined in `apps/web/src/app/globals.css`
+(dark is the only theme). Raw colours are allowed only in `globals.css` and the
+logo (`components/brand/logo.tsx`, `app/icon.svg`). The old shadcn names
+(`background`, `card`, `primary`, `destructive`, `border`, `input`, `ring`,
+`sidebar`, ...) remain as aliases onto the new tokens.
+
+| Token          | Hex       | Contrast on ground / surface / sidebar |
+| -------------- | --------- | -------------------------------------- |
+| `ground`       | `#0b0f14` | page background                        |
+| `surface`      | `#131a22` | cards, dialogs, tables                 |
+| `sidebar-bg`   | `#0e141b` | sidebar                                |
+| `line`         | `#2a3644` | decorative dividers (not text)         |
+| `input-border` | `#6b7c90` | 4.5 / 4.1 / 4.3 (needs 3:1)            |
+| `text`         | `#e8edf3` | 16.3 / 14.9 / 15.7                     |
+| `text-muted`   | `#a3b0bf` | 8.7 / 7.9 / 8.4                        |
+| `text-faint`   | `#8c9aab` | 6.7 / 6.1 / 6.5                        |
+| `signal`       | `#3ddc97` | 10.9 / 9.9 / 10.5                      |
+| `warning`      | `#f5b942` | 10.9 / 9.9 / 10.5                      |
+| `danger`       | `#ff7a7a` | 7.6 / 6.9 / 7.3                        |
+| `stopped`      | `#9aa7b8` | 7.9 / 7.2 / 7.6                        |
+| `signal-ink`   | `#06231a` | 9.4 on `signal` (primary button text)  |
+| `danger-ink`   | `#2b0707` | 7.3 on `danger` (danger button text)   |
+
+All text tokens meet 4.5:1 (WCAG 2.x); input border and focus ring (`signal`)
+meet 3:1. `apps/web/src/lib/contrast.test.ts` parses the hex values from
+`globals.css` and enforces these ratios, so changing a token that drops below
+the limit fails the tests.
+
+- Radii: controls 10 px (`rounded-control`), panels 14-16 px (`rounded-panel`).
+- Interactive elements have a minimum height of 44 px (`min-h-control`); table
+  rows use the same height (`.orvo-table`, `components/ui/table.tsx`).
+- Fonts via `next/font/google` in `layout.tsx`: Space Grotesk (`font-display`,
+  headings and wordmark), Inter (`font-sans`), JetBrains Mono (`font-mono`).
+  They are downloaded at build time and served by the app itself; there is no
+  request to Google at runtime. **The build therefore needs network access.**
+  For offline builds, switch to `next/font/local` with checked-in font files
+  (OFL licence).
+- Components: `Logo`/`LogoMark`, `StatusBadge` (dot plus word, mapping in
+  `lib/status.ts`), `Button` (`primary`, `secondary`, `danger`; the old
+  `default`, `destructive`, `outline`, `ghost`, `link` stay as compatible
+  variants), `Dialog`, `Card`, `Table`.
+- Rules: no gradients; the dialog backdrop is the only dimming/shadow layer;
+  `prefers-reduced-motion` disables transitions and animations; state is never
+  conveyed by colour alone.
+
+Follow-ups (not part of this change):
+
+- SDK changes (`navigation`, summary in `packages/plugin-sdk`).
+- Rework of pages, navigation and dashboard.
+- Switch `containers-table` to `StatusBadge`.
+- Remaining hard-coded colours in feature components (topbar, form-field,
+  log-viewer, app-shell, credentials).
+- Remove the compatibility button variants.
+
 ## Conventions
 
 - Monorepo with pnpm workspaces; Node >= 22.13; TypeScript strict.
