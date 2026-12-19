@@ -67,10 +67,10 @@ type NetworkClient struct {
 }
 
 // ClientList is the result of unifi.client.list.
+type ClientList struct {
 	Site      string          `json:"site"`
-	Site      string   `json:"site"`
+	Clients   []NetworkClient `json:"clients"`
 	Truncated bool            `json:"truncated,omitempty"`
-	Truncated bool     `json:"truncated,omitempty"`
 }
 
 // Upstream structs. Only the fields we need are declared; unknown fields are
