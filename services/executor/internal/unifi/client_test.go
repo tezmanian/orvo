@@ -2,9 +2,14 @@ package unifi
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -197,10 +202,11 @@ func TestCAPinning(t *testing.T) {
 		t.Fatalf("trusted CA rejected: %v", err)
 	}
 
-	other := newFakeController(t, VariantUniFiOS) // untrusted certificate
-	ep2 := other.endpoint()
+	// httptest servers all share one built-in certificate, so a second fake
+	// server would not be untrusted. Trust an unrelated CA instead.
+	ep2 := f.endpoint()
 	ep2.FingerprintSHA256 = ""
-	ep2.CACert = f.writeCA(t) // CA of the *other* server
+	ep2.CACert = writeCert(t, unrelatedCA(t))
 	c2, err := NewClient(ep2, apiKeySecrets())
 	if err != nil {
 		t.Fatal(err)
@@ -211,9 +217,37 @@ func TestCAPinning(t *testing.T) {
 	if ae.Reason != "tls certificate verification failed" {
 		t.Errorf("reason = %q", ae.Reason)
 	}
-	if n := len(other.recorded()); n != 0 {
-		t.Errorf("request reached untrusted server (%d)", n)
+	if n := len(f.recorded()); n != 1 {
+		t.Errorf("requests = %d; an untrusted server must receive none (only the earlier success)", n)
 	}
+}
+
+// unrelatedCA returns a fresh self-signed CA certificate that did not sign
+// anything the fake controller presents.
+func unrelatedCA(t *testing.T) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(42),
+		Subject:               pkix.Name{CommonName: "unrelated test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
 }
 
 func TestFingerprintPinning(t *testing.T) {
