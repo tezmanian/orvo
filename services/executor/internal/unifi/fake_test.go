@@ -25,7 +25,6 @@ const (
 	testCredID   = "unifi-main"
 )
 
-
 // fakeSecrets is an in-memory credential source.
 type fakeSecrets struct {
 	mu      sync.Mutex
