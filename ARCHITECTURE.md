@@ -240,12 +240,12 @@ SAN `orvo-api`). Only the signer in `internal/pki` holds the CA key.
 listener rejects everything that is not an agent certificate of a known, not
 revoked agent, both at the handshake and on every request.
 
-**Revocation.** `agents.revoke` (admin, destructive, confirmation token) puts the
+**Revocation.** `agents.agent.revoke` (admin, destructive, confirmation token) puts the
 certificate serial on `pki/agent-revoked.json` (re-read on every handshake and
 request, like ADR 0008), marks the agent revoked and ends its waiting polls and
 open jobs. A missing or defective list denies everything.
 
-**Actions.** `agents.token.create`, `agents.list`, `agents.revoke` (admin) and
+**Actions.** `agents.token.create`, `agents.agent.list`, `agents.agent.revoke` (admin) and
 `host.system.info`, `host.service.status` (viewer, target = agent ID). The
 `unit` parameter of `host.service.status` must be on the allowlist
 `<data-dir>/agent-services.json` (`{"units":["sshd.service"]}`, default empty =

@@ -1,6 +1,7 @@
 package agentreg
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -193,7 +194,13 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 }
 
 func decodeJSON(r io.Reader, v any) error {
-	dec := json.NewDecoder(r)
+	// Read the whole (size-limited) body first so an oversized body is
+	// reported as such even when it does not start with valid JSON.
+	data, err := io.ReadAll(r)
+	if err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
 		return err

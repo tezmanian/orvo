@@ -18,13 +18,13 @@ import (
 // Action names.
 const (
 	ActionTokenCreate   = "agents.token.create"
-	ActionList          = "agents.list"
-	ActionRevoke        = "agents.revoke"
+	ActionList          = "agents.agent.list"
+	ActionRevoke        = "agents.agent.revoke"
 	ActionSystemInfo    = "host.system.info"
 	ActionServiceStatus = "host.service.status"
 )
 
-// FixedTarget is the target of the agents.token.* and agents.list actions.
+// FixedTarget is the target of the agents.token.* and agents.agent.list actions.
 const FixedTarget = "all"
 
 // Service ties the registry, the job hub and the unit allowlist together for

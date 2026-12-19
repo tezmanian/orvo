@@ -58,13 +58,13 @@ requirements.
    IP (10 per minute) plus a global cap (60 per minute); one error text for all
    token failures. Every attempt is written to the audit log (without the
    token).
-7. **Revocation.** `agents.revoke` is destructive (confirmation token). The
+7. **Revocation.** `agents.agent.revoke` is destructive (confirmation token). The
    certificate serial goes on a separate deny list `pki/agent-revoked.json`
    (same mechanism as ADR 0008) before the registry is updated. The list is
    checked on every handshake and every request, so revocation also applies to
    kept-alive connections. Waiting long polls and open jobs of the agent are
    ended.
-8. **Fixed actions.** `agents.token.create`, `agents.list` and `agents.revoke`
+8. **Fixed actions.** `agents.token.create`, `agents.agent.list` and `agents.agent.revoke`
    (admin) and the host actions `host.system.info` (os, kernel,
    uptimeSeconds) and `host.service.status` (unit, activeState, subState),
    both viewer, target = agent ID. Parameters are strict: `unit` only from an
