@@ -730,12 +730,12 @@ path or action pass-through and no credential in the web app.
 
 `services/executor/internal/proxmox` talks to the Proxmox VE API with the
 standard library only. Part 1 of the integration is read-only: a client and four
-actions. Power actions and the plugin follow in later parts. The API token is a
+actions; part 2 adds the guest power actions (below). The plugin follows in a later part. The API token is a
 credential and therefore lives only in the executor's vault (ADR 0002, 0008,
 0009); the token privileges are documented in
 `docs/proxmox-token-privileges.md`.
 
-**Actions** (all `viewer`, not destructive; the target is the cluster name):
+**Read actions** (all `viewer`, not destructive; the target is the cluster name):
 
 - `proxmox.cluster.status` (no params) -> `{name, clustered, quorate, nodes: [{name, online, local}]}`.
   A standalone node has `clustered: false` and an empty name.
@@ -750,9 +750,51 @@ credential and therefore lives only in the executor's vault (ADR 0002, 0008,
 
 Parameter names (`node`, `vmid`, `type`) are fixed here; later parts and the
 plugin manifest reuse them. No action takes a path, URL or command: the client
-has exactly one request function (`get`, GET only, fixed paths below
+has two fixed request functions (`get`, GET only; `post`, power verbs only, see below), both with fixed paths below
 `/api2/json`); node names and vmids are validated by the schema, checked again
 and path-escaped.
+
+**Power actions (part 2).** `proxmox.guest.start`, `proxmox.guest.shutdown`,
+`proxmox.guest.reboot` and `proxmox.guest.stop` take the same required
+parameters as `proxmox.guest.status` (`node`, `vmid`, `type`) and return
+`{vmid, node, type, action, status, upid}`. All are `operator`; `shutdown`,
+`reboot` and `stop` are `destructive`, `start` is not.
+
+- Confirmation: for the destructive verbs the token is bound to user, action,
+  target (cluster) and the params digest, i.e. to node, type and vmid. A token
+  for another guest, node, type, cluster or verb is `confirmation_invalid`; no
+  token is `confirmation_required`. Both are rejected before any request leaves
+  the executor, and `start` needs no token.
+- Request: `POST /nodes/{node}/{qemu|lxc}/{vmid}/status/{start|shutdown|reboot|stop}`
+  without body or parameters. The client has a second fixed function, `post`,
+  which builds exactly this path from the validated node, type and vmid and a
+  verb from a four-element allowlist. It takes no path, body or query, and a
+  source test pins `MethodPost` to that function. `get` stays GET only. A POST is
+  never retried.
+- Idempotency: the executor first reads the guest status. `start` on a running
+  guest and `shutdown`/`stop` on a stopped guest send nothing and return
+  `status: "already_in_target_state"` (and no `upid`); the call is still
+  audited. If the state changes between that read and the POST and Proxmox
+  rejects the call, the status is read once more and the same result is
+  returned when the guest is now in the target state. `reboot` has no target
+  state and always goes to Proxmox.
+- Tasks: Proxmox answers with a UPID (format checked with a regular expression;
+  anything else is `upstream_error`). The executor polls
+  `GET /nodes/{node}/tasks/{upid}/status` (UPID path-escaped) every second until
+  `status` is `stopped`. `exitstatus` `OK` returns `status: "completed"` with
+  the `upid`; any other exit status is `upstream_error` with a short, sanitised
+  reason. The poll deadline is 20 s and a whole power call is capped at 25 s,
+  both below the 30 s the API grants a plugin invocation. On expiry the result
+  is `upstream_timeout`; the task keeps running, its UPID is named in the
+  reason (audit log only) and nothing is sent again.
+- Audit: the dispatcher writes one entry per call (success, idempotent no-op,
+  failure, rejection) with `destructive` as registered and, for accepted calls,
+  `details` `node`, `type`, `vmid` and `result` (`completed` or
+  `already_in_target_state`).
+- Credential: the read-only token is not enough. Power actions need
+  `VM.PowerMgmt`; without it Proxmox answers 401/403 and the action fails with
+  `upstream_error` and a hint to the privilege. See
+  `docs/proxmox-token-privileges.md`.
 
 **Device restart (`unifi.device.restart`).** `operator`, destructive (ADR 0009).
 

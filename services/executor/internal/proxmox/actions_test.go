@@ -205,22 +205,36 @@ func TestUnknownClusterIsNotFound(t *testing.T) {
 	d, reg, _ := setup(t)
 	for _, name := range reg.Names() {
 		params := ""
-		if name == ActionGuestStatus {
+		if strings.HasPrefix(name, "proxmox.guest.") && name != ActionGuestList {
 			params = `{"node":"pve1","vmid":100,"type":"qemu"}`
 		}
-		_, err := run(d, "viewer", name, "nope", params)
+		if name == ActionGuestShutdown || name == ActionGuestReboot || name == ActionGuestStop {
+			// Destructive actions are stopped by the confirmation check
+			// before the handler resolves the cluster.
+			_, err := run(d, "operator", name, "nope", params)
+			wantCode(t, err, action.CodeConfirmationRequired)
+			continue
+		}
+		_, err := run(d, "operator", name, "nope", params)
 		wantCode(t, err, action.CodeNotFound)
 	}
 }
 
 func TestRegistrationProperties(t *testing.T) {
 	_, reg, _ := setup(t)
-	want := []string{ActionClusterStatus, ActionGuestList, ActionGuestStatus, ActionNodeList}
+	want := []string{ActionClusterStatus, ActionGuestList, ActionGuestReboot, ActionGuestShutdown, ActionGuestStart, ActionGuestStatus, ActionGuestStop, ActionNodeList}
 	if got := reg.Names(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
 	for _, name := range want {
 		s, _ := reg.Lookup(name)
+		if isPowerAction(name) {
+			wantDestructive := name != ActionGuestStart
+			if s.MinRole != action.RoleOperator || s.Destructive != wantDestructive {
+				t.Errorf("%s: role %q destructive %v", name, s.MinRole, s.Destructive)
+			}
+			continue
+		}
 		if s.MinRole != action.RoleViewer || s.Destructive {
 			t.Errorf("%s: role %q destructive %v", name, s.MinRole, s.Destructive)
 		}
@@ -230,6 +244,9 @@ func TestRegistrationProperties(t *testing.T) {
 func TestOnlyGETRequests(t *testing.T) {
 	d, reg, f := setup(t)
 	for _, name := range reg.Names() {
+		if isPowerAction(name) {
+			continue // covered by power_test.go
+		}
 		params := ""
 		if name == ActionGuestStatus {
 			params = `{"node":"pve1","vmid":100,"type":"qemu"}`

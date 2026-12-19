@@ -198,7 +198,7 @@ func TestRegisterProxmox(t *testing.T) {
 		t.Error("wrong credential type accepted")
 	}
 
-	// Valid entry: the four actions are registered; an unreachable cluster is
+	// Valid entry: the eight actions are registered; an unreachable cluster is
 	// not a start-up error.
 	const secret = "orvo@pve!monitor=3f2b8c1e-9d4a-4b7e-8a61-5c0d2e7f9a10"
 	meta, err := store.Create(credstore.TypeProxmoxToken, "pve", []byte(secret))
@@ -210,7 +210,7 @@ func TestRegisterProxmox(t *testing.T) {
 	if err := registerProxmox(reg, dir, store, logger); err != nil {
 		t.Fatal(err)
 	}
-	if len(reg.Names()) != 4 {
+	if len(reg.Names()) != 8 {
 		t.Errorf("actions = %v", reg.Names())
 	}
 }

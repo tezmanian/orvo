@@ -3,17 +3,60 @@ package proxmox
 import (
 	"context"
 	"fmt"
+	"strconv"
 
 	"github.com/tezmanian/orvo/services/executor/internal/action"
 )
 
-// Action names. All are read-only (viewer, not destructive).
+// Read-only action names (viewer, not destructive).
 const (
 	ActionClusterStatus = "proxmox.cluster.status"
 	ActionNodeList      = "proxmox.node.list"
 	ActionGuestList     = "proxmox.guest.list"
 	ActionGuestStatus   = "proxmox.guest.status"
 )
+
+// Power action names (operator). Start is not destructive; shutdown, reboot
+// and stop are.
+const (
+	ActionGuestStart    = "proxmox.guest.start"
+	ActionGuestShutdown = "proxmox.guest.shutdown"
+	ActionGuestReboot   = "proxmox.guest.reboot"
+	ActionGuestStop     = "proxmox.guest.stop"
+)
+
+// powerAuditKeys are the non-secret audit details of a power action.
+var powerAuditKeys = []string{"node", "type", "vmid", "result"}
+
+func powerSpec(name, verb string, destructive bool, lookup func(action.Call) (*Client, error)) action.Spec {
+	return action.Spec{
+		Name:        name,
+		MinRole:     action.RoleOperator,
+		Destructive: destructive,
+		Schema: action.Schema{
+			{Name: "node", Type: action.String, Required: true, MinLen: 1, MaxLen: 63, Pattern: nodeNameRE},
+			{Name: "vmid", Type: action.Int, Required: true, Min: minVMID, Max: maxVMID},
+			{Name: "type", Type: action.Enum, Required: true, Enum: []string{TypeQEMU, TypeLXC}},
+		},
+		AuditKeys: powerAuditKeys,
+		Handler: func(ctx context.Context, call action.Call) (any, error) {
+			c, err := lookup(call)
+			if err != nil {
+				return nil, err
+			}
+			node, typ, vmid := call.Params.String("node"), call.Params.String("type"), call.Params.Int("vmid")
+			action.AddAuditDetail(ctx, "node", node)
+			action.AddAuditDetail(ctx, "type", typ)
+			action.AddAuditDetail(ctx, "vmid", strconv.FormatInt(vmid, 10))
+			res, err := c.GuestPower(ctx, node, typ, vmid, verb)
+			if err != nil {
+				return nil, err
+			}
+			action.AddAuditDetail(ctx, "result", res.Status)
+			return res, nil
+		},
+	}
+}
 
 // Register builds a client per cluster and registers the read-only Proxmox
 // actions. The target of every action is the cluster name. A cluster whose
@@ -107,6 +150,10 @@ func registerClients(reg *action.Registry, clients map[string]*Client) error {
 				return c.GuestStatus(ctx, call.Params.String("node"), call.Params.String("type"), call.Params.Int("vmid"))
 			},
 		},
+		powerSpec(ActionGuestStart, verbStart, false, lookup),
+		powerSpec(ActionGuestShutdown, verbShutdown, true, lookup),
+		powerSpec(ActionGuestReboot, verbReboot, true, lookup),
+		powerSpec(ActionGuestStop, verbStop, true, lookup),
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {

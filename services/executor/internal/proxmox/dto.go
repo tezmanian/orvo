@@ -128,6 +128,13 @@ type apiResource struct {
 	Template *int     `json:"template"`
 }
 
+// apiTaskStatus is GET /nodes/{node}/tasks/{upid}/status. Unknown fields are
+// dropped.
+type apiTaskStatus struct {
+	Status     string `json:"status"`
+	ExitStatus string `json:"exitstatus"`
+}
+
 type apiGuestStatus struct {
 	VMID   *int64   `json:"vmid"`
 	Name   string   `json:"name"`

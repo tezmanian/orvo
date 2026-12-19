@@ -94,7 +94,13 @@ These rules apply to every feature and every plugin:
   with a CA or a pinned SHA-256 fingerprint, never unverified. Four read-only
   actions (`viewer`): `proxmox.cluster.status`, `proxmox.node.list`,
   `proxmox.guest.list` (VMs and LXC merged) and `proxmox.guest.status`
-  (ARCHITECTURE.md, "Proxmox integration"). Power actions follow later.
+  (ARCHITECTURE.md, "Proxmox integration").
+- **Proxmox power actions.** `proxmox.guest.start` (`operator`) and
+  `proxmox.guest.shutdown`, `.reboot`, `.stop` (`operator`, destructive,
+  parameter-bound confirmation) for VMs and LXC. The executor waits for the
+  Proxmox task (bounded), is idempotent for start/stop and audits every call.
+  They need the extra `VM.PowerMgmt` privilege, so the read-only token stays the
+  default (`docs/proxmox-token-privileges.md`).
 - **Docker through the API.** `/api/docker/hosts` lists the executor's Docker
   endpoints; containers can be listed and inspected (`viewer`) and started,
   stopped and restarted (`operator`). Stop and restart need a one-time
