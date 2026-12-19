@@ -152,6 +152,8 @@ These rules apply to every feature and every plugin:
 - **Host agent**: small Go program on a host for things that have no API, e.g.
   WireGuard configuration. It connects to the executor itself (mTLS, pull),
   is enrolled with a one-time token and only runs fixed actions (ADR 0013).
+  Admins create enrolment tokens, see enrolled agents and revoke them under
+  Settings > Agents (admins only, revoking needs a confirmation).
 - **Resource**: something a plugin manages, e.g. `docker.container`,
   `proxmox.lxc`.
 - **Capability**: something a plugin can do with a resource, e.g.

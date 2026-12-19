@@ -17,6 +17,19 @@ export default function SettingsPage() {
         </CardHeader>
         <CardContent />
       </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <Link href="/settings/agents" className="underline-offset-4 hover:underline">
+              Agents
+            </Link>
+          </CardTitle>
+          <CardDescription>
+            Create enrolment tokens for host agents and revoke agents (admins only).
+          </CardDescription>
+        </CardHeader>
+        <CardContent />
+      </Card>
     </div>
   );
 }

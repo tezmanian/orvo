@@ -243,3 +243,43 @@ export const logErrorSchema = z.object({ code: z.string().max(64) });
 
 export const DOCKER_ACTIONS = ['start', 'stop', 'restart'] as const;
 export type DockerAction = (typeof DOCKER_ACTIONS)[number];
+
+/*
+ * Host agents (apps/api/src/agents/dto.ts, executor `agentreg` actions). The
+ * enrolment token is plaintext and appears only in the create response.
+ */
+
+/** Same pattern as the API's `AGENT_NAME_PATTERN` (executor `agentreg.NameRE`). */
+export const AGENT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
+
+export const agentSummarySchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  status: z.enum(['active', 'revoked']),
+  enrolledAt: z.string(),
+  revokedAt: z.string().optional(),
+});
+export type AgentSummary = z.infer<typeof agentSummarySchema>;
+
+export const agentListResponseSchema = z.object({
+  agents: z.array(agentSummarySchema),
+  openTokens: z.number().int().nonnegative(),
+});
+export type AgentListResponse = z.infer<typeof agentListResponseSchema>;
+
+export const createAgentTokenInputSchema = z
+  .object({
+    name: z.string().trim().min(1, 'Enter a name').regex(AGENT_NAME_PATTERN, 'Invalid name'),
+  })
+  .strict();
+export type CreateAgentTokenInput = z.infer<typeof createAgentTokenInputSchema>;
+
+export const createAgentTokenResponseSchema = z.object({
+  name: z.string().min(1),
+  token: z.string().min(1),
+  expiresAt: z.string().min(1),
+});
+export type CreateAgentTokenResponse = z.infer<typeof createAgentTokenResponseSchema>;
+
+export const agentRevokeResponseSchema = z.object({ revoked: z.literal(true) });
+export type RevokeResponse = z.infer<typeof agentRevokeResponseSchema>;

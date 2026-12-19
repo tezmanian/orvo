@@ -212,7 +212,8 @@ Enrolment of host agents is described in [Host agents](#host-agents-registry-enr
 ## Host agents: registry, enrolment and agent listener
 
 Implements ADR 0013 in `services/executor` (`internal/agentreg`, `internal/pki`).
-The agent program itself, the API routes and the UI are separate tickets.
+The agent program itself is a separate ticket. The admin API routes and the UI
+are described under "Agent administration (API and web)" below.
 
 **Listener.** A second `http.Server` (TLS 1.3, session tickets off), disabled
 unless `ORVO_EXECUTOR_AGENT_ADDR` is set or `executor serve -agent-listener` is
@@ -254,6 +255,40 @@ checked against a fixed schema (`os`, `kernel`, `uptimeSeconds`; `unit`,
 `activeState`, `subState`). Per agent at most 8 queued and 16 open jobs; a
 job waits 30 s for an answer (`upstream_unavailable` if the agent does not
 poll). Enrolment attempts are written to the audit log, never the token.
+
+### Agent administration (API and web)
+
+**API routes** (`apps/api/src/agents`, `@Roles('admin')`). Narrow `ExecutorClient`
+methods (`createAgentToken`, `listAgents`, `revokeAgent`) call
+`agents.token.create`, `agents.agent.list` and `agents.agent.revoke`; `user` and
+`role` come from the session, never from the body. Response schemas mirror
+`internal/agentreg/actions.go` and fail closed.
+
+| Route                     | Body                         | Answer                                                               |
+| ------------------------- | ---------------------------- | -------------------------------------------------------------------- |
+| `GET /api/agents`         | none                         | `{agents: [{id, name, status, enrolledAt, revokedAt?}], openTokens}` |
+| `POST /api/agents/tokens` | `{name}`                     | `{name, token, expiresAt}` (201)                                     |
+| `DELETE /api/agents/:id`  | `{confirm: true}` (required) | `{revoked: true}`                                                    |
+
+Bodies are validated with zod (`.strict()`, name pattern of the executor, agent
+ID = 32 hex characters). The plaintext enrolment token appears exactly once, in
+the response of `POST /api/agents/tokens` (`Cache-Control: no-store`); it is not
+logged, not part of audit details or error texts. Revoke without `confirm: true`
+is answered with 400 before the executor is contacted; with it the client
+requests a confirmation token first (like credential delete). Executor errors
+are mapped to fixed texts per code.
+
+**Audit.** `AgentsService` writes exactly one entry per token creation and
+revocation (`agents.token_create`, `agents.revoke`; target `agent`; details
+`name`, `status`, `code`; result `success`/`failure`), never the token or the
+confirmation token. A failed audit write does not fail the request (ADR 0012).
+
+**Web.** Settings > Agents (`/settings/agents`, admins only) lists agents with
+status, enrolment and revocation time and the number of open tokens. A new token
+is shown once with its expiry time and a copy button; it is held only in
+component state, dropped on "Done" or when leaving the page, and never put into
+URLs, storage or logs. Revoking needs a confirmation dialog; the request is
+sent only after the explicit click.
 
 ## Action registry, authorisation and confirmation
 
