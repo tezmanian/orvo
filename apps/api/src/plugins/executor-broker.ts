@@ -192,11 +192,11 @@ export class ExecutorBroker {
         return await this.executor.startContainer(actor, call.host, id);
       case 'docker.container.stop': {
         // The token is fetched here and goes straight to the executor, never to the plugin.
-        const { token } = await this.executor.requestConfirmation(actor, 'stop', call.host);
+        const { token } = await this.executor.requestConfirmation(actor, 'stop', call.host, id);
         return await this.executor.stopContainer(actor, call.host, id, token);
       }
       case 'docker.container.restart': {
-        const { token } = await this.executor.requestConfirmation(actor, 'restart', call.host);
+        const { token } = await this.executor.requestConfirmation(actor, 'restart', call.host, id);
         return await this.executor.restartContainer(actor, call.host, id, token);
       }
     }
