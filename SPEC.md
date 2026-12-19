@@ -94,6 +94,12 @@ These rules apply to every feature and every plugin:
   mutating calls are audited without the token (ARCHITECTURE.md, "Docker REST
   API"). Container logs can be followed live as Server-Sent Events (`viewer`;
   ARCHITECTURE.md, "Container log stream (SSE)").
+  The web UI offers this under `/docker`: a host selector, a container table
+  (name, image, status, uptime, ports) with search and status filter, a detail
+  drawer (state, mounts, networks, labels) and live logs. Start, stop and
+  restart buttons are shown to `operator`/`admin` only (the API enforces the
+  role regardless); stop and restart ask for confirmation in a dialog first
+  (ARCHITECTURE.md, "Docker page (web)").
 - **Explicit actions only.** No generic "run any command" endpoint, neither in
   the API nor in the executor.
 - **Destructive actions need confirmation** (UI dialog). The executor re-checks

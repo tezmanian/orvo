@@ -532,6 +532,46 @@ handling unchanged (a plain GET) and fits the NDJSON framing of the executor
   buffering (the API sets `X-Accel-Buffering: no` and `Cache-Control:
 no-transform`); to be verified with the web viewer.
 
+### Docker page (web)
+
+`/docker` (`apps/web`) only talks to the API's Docker routes through narrow,
+typed functions (`src/lib/api/docker.ts`, zod-validated, host and container id
+checked with the API's patterns before any request); there is no generic
+path or action pass-through and no credential in the web app.
+
+- **Modules.** All logic is DOM-free and unit-tested in `src/lib/docker`:
+  `table-state.ts` (filter, sort, uptime and port formatting, derived view
+  state), `confirm-dialog.ts` (action state machine, `canOperate`,
+  `availableActions`) and `log-buffer.ts` (bounded buffer, ANSI stripping,
+  reconnect policy). `src/components/docker` only wires them to React.
+- **Roles.** The page passes the session role to the client; viewers get no
+  action buttons. The API enforces roles independently.
+- **Token flow.** Start is sent directly. Stop and restart open a dialog;
+  only after "Stop"/"Restart" is clicked the token is requested
+  (`POST .../confirmations`) and sent once in the body of the action. It is a
+  local variable of `runAction`: never in component state, URLs or logs. A
+  second click while a request runs is ignored; an expired token yields an
+  error with a retry that fetches a new one.
+- **Log viewer.** One `EventSource` per open drawer
+  (`/api/docker/hosts/:host/containers/:id/logs?follow=true`). It is closed
+  on the first error and reconnects by its own policy: exponential backoff
+  (1 s to 30 s, at most 8 attempts, then a "Resume" button); no reconnect after
+  `end` (except one automatic reconnect after `timeout`, the API's 5-minute
+  limit, with `since` = last timestamp) or after `forbidden`, `not_found`,
+  `too_many_streams`. Lines already shown from the replayed second are
+  skipped. The buffer keeps 2000 lines (older ones are dropped and counted);
+  the pause buffer is capped the same way. Lines are rendered as text only,
+  ANSI sequences are stripped. Pause, clear and autoscroll (off when the user
+  scrolls up) are local. Closing the drawer or switching containers closes the
+  source and clears all timers.
+- **SSE through the Next rewrite.** Checked with `next start` and a local
+  fake SSE server that sends one event per second: events arrive at the
+  browser one by one without delay and uncompressed
+  (`text/event-stream` is not compressed by Next), also with
+  `Accept-Encoding: gzip` and without `no-transform`. The rewrite therefore
+  does not buffer SSE and `compress` stays at its default. Compression of
+  other responses belongs to the reverse proxy (#23).
+
 ## Plugin host: catalog and approval
 
 `apps/api/src/plugins` (ADR 0003). This part only knows which plugins
