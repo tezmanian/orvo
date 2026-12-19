@@ -102,7 +102,7 @@ export class AuditHarness {
   }
 
   /** A fully enrolled user with a live session. */
-  async user(role: Role, username = role): Promise<TestUser> {
+  async user(role: Role, username: string = role): Promise<TestUser> {
     const created = await this.users.create(
       { id: `id-${username}`, username, passwordHash: 'not-a-real-hash', role },
       this.clock.now(),

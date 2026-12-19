@@ -48,3 +48,35 @@ export function parseInput<T extends z.ZodType>(schema: T, input: unknown): z.in
   }
   return result.data;
 }
+
+/** Same bounds as the executor's `docker.container.logs` schema (tail 0..5000, since 0..4102444800). */
+export const LOG_TAIL_DEFAULT = 100;
+export const LOG_TAIL_MAX = 5000;
+export const LOG_SINCE_MAX = 4102444800;
+
+const integerString = /^\d{1,10}$/;
+
+/** `?tail=&follow=&since=`; unknown keys are rejected. */
+export const logsQuerySchema = z
+  .object({
+    tail: z
+      .string()
+      .regex(integerString)
+      .transform(Number)
+      .pipe(z.number().int().min(0).max(LOG_TAIL_MAX))
+      .optional()
+      .transform((value) => value ?? LOG_TAIL_DEFAULT),
+    follow: z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((value) => value === 'true' || value === '1'),
+    since: z
+      .string()
+      .regex(integerString)
+      .transform(Number)
+      .pipe(z.number().int().min(0).max(LOG_SINCE_MAX))
+      .optional(),
+  })
+  .strict();
+
+export type LogsQuery = z.infer<typeof logsQuerySchema>;

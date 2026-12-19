@@ -468,6 +468,7 @@ validates every result with zod.
 | `POST .../:id/confirmations` `{action: "stop"\|"restart"}` | operator | token request                       |
 | `POST .../:id/start`                                       | operator | `docker.container.start`            |
 | `POST .../:id/stop`, `.../restart` `{confirmationToken}`   | operator | `docker.container.stop` / `restart` |
+| `GET .../:id/logs[?tail=&follow=&since=]` (SSE)            | viewer   | `docker.container.logs` (streaming) |
 
 **Confirmation flow.** Stop and restart are destructive (ADR 0009). The client
 first calls `.../confirmations` and receives `{token, expiresAt}`: single use,
@@ -488,6 +489,48 @@ single route parameter, so the host is not part of the entry.
 `confirmation_required`/`confirmation_invalid` 409, `upstream_unavailable`/
 `upstream_error`/other 502, `upstream_timeout` 504. Docker responses may be up
 to 2 MiB (container lists); other executor answers are limited to 64 KiB.
+
+### Container log stream (SSE)
+
+`GET /api/docker/hosts/:host/containers/:id/logs` (`viewer`, `DockerLogsController`)
+streams container logs to the browser as Server-Sent Events. **Decision: SSE
+instead of WebSocket.** It is simpler, keeps the cookie session and CSRF
+handling unchanged (a plain GET) and fits the NDJSON framing of the executor
+(ADR 0011), which maps one line to one event.
+
+- **Query** (zod, strict, same bounds as the executor): `tail` 0..5000
+  (default 100), `follow` `true|false|1|0` (default false), `since` Unix
+  seconds 0..4102444800. Host, id and query are validated before the executor
+  is contacted; invalid input is 400.
+- **Upstream.** `ExecutorClient.streamContainerLogs` posts to
+  `POST /actions/stream` through a private `postStream` helper (no generic
+  method), reads NDJSON line by line (lines over 128 KiB are an error),
+  validates every frame with zod and has no overall timeout, only one for
+  connecting. Reading is paused while the consumer is busy (backpressure).
+- **Headers after the connect.** The SSE headers are sent only after the
+  executor answered 200. Errors before the first byte (404, 403, 400, 502, ...)
+  are therefore normal JSON errors with fixed text.
+- **Events.** `log` `{stream, ts?, line}`, `end` `{reason}` (executor
+  reasons plus `timeout`) and `error` `{code}` (fixed code, never a
+  message). `end` and `error` close the response. A comment `: ping` is sent
+  every 15 s as heartbeat.
+- **Backpressure and disconnect.** If `res.write()` returns false, the next
+  frame is only pulled after `drain` (or `close`). A client disconnect aborts
+  an `AbortController` that destroys the upstream request, stops the heartbeat
+  and ends the generator on every exit path. Once streaming, the controller
+  never throws, so the global interceptor and exception filters do not write
+  to the open response.
+- **Limits.** At most 4 concurrent streams per session and 32 in total; more
+  are answered with 429 before the upstream is opened. The API ends a stream
+  after 5 minutes (as the executor does) with `end` reason `timeout`.
+- **Audit.** GET is not audited by the interceptor. The controller writes
+  `docker.container_logs_start` (host, follow, tail, since) and
+  `docker.container_logs_end` (reason or code, duration, frame and byte
+  counts) with target `docker.container`. Log lines never appear in the audit
+  log, the server log, error messages or parse errors.
+- **Proxies.** A reverse proxy or the Next.js rewrite must pass SSE without
+  buffering (the API sets `X-Accel-Buffering: no` and `Cache-Control:
+no-transform`); to be verified with the web viewer.
 
 ## Plugin host: catalog and approval
 

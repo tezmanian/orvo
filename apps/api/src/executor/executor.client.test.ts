@@ -2,6 +2,7 @@ import 'reflect-metadata';
 import { type KeyObject, generateKeyPairSync, sign, X509Certificate } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { type Server, createServer } from 'node:https';
+import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -248,6 +249,8 @@ describe('ExecutorClient', () => {
             'onModuleDestroy',
             'getJson',
             'postJson',
+            'postStream',
+            'streamContainerLogs',
             'runAction',
             'createCredential',
             'replaceCredential',
@@ -714,5 +717,207 @@ describe('ExecutorClient docker actions', () => {
     await expect(client.inspectContainer(actor, 'local', 'aaa111')).rejects.toMatchObject({
       code: 'upstream_error',
     });
+  });
+});
+
+describe('ExecutorClient container log stream', () => {
+  const actor = { id: 'user-3', role: 'viewer' };
+  const SENTINEL = 'SENTINEL-logline-4f7b';
+  const options = { id: 'aaa111', follow: true, tail: 20, since: 1700000000 };
+
+  interface Upstream {
+    body: Record<string, unknown>;
+    url: string;
+    res: ServerResponse;
+    closed: Promise<void>;
+  }
+
+  async function start(
+    handler: (upstream: Upstream) => void,
+  ): Promise<{ client: ExecutorClient; seen: Upstream[] }> {
+    const material = pki();
+    const seen: Upstream[] = [];
+    const server: Server = createServer(
+      {
+        key: material.server.keyPem,
+        cert: material.server.certPem,
+        ca: material.ca.certPem,
+        requestCert: true,
+        rejectUnauthorized: true,
+        minVersion: 'TLSv1.3',
+      },
+      (req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const upstream: Upstream = {
+            body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+            url: `${req.method} ${req.url}`,
+            res,
+            closed: new Promise((resolve) => res.on('close', resolve)),
+          };
+          seen.push(upstream);
+          handler(upstream);
+        });
+      },
+    );
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    cleanup.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const client = new ExecutorClient({
+      ...writeFiles({
+        cert: material.client.certPem,
+        key: material.client.keyPem,
+        ca: material.ca.certPem,
+      }),
+      executorUrl: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    });
+    cleanup.push(() => client.onModuleDestroy());
+    return { client, seen };
+  }
+
+  const ndjson = (res: ServerResponse) =>
+    res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+
+  async function collect(stream: AsyncGenerator<unknown>): Promise<unknown[]> {
+    const out: unknown[] = [];
+    for await (const frame of stream) out.push(frame);
+    return out;
+  }
+
+  it('sends the logs action and yields frames across chunk boundaries and per-chunk lines', async () => {
+    const { client, seen } = await start(({ res }) => {
+      ndjson(res);
+      const a = JSON.stringify({ stream: 'stdout', ts: 't1', line: 'one' });
+      const b = JSON.stringify({ stream: 'stderr', line: 'two' });
+      res.write(`${a.slice(0, 10)}`);
+      setTimeout(() => {
+        res.write(`${a.slice(10)}\n${b}\n{"end"`);
+        setTimeout(() => res.end(':{"reason":"completed"}}\n'), 10);
+      }, 10);
+    });
+    const stream = await client.streamContainerLogs(
+      actor,
+      'local',
+      options,
+      new AbortController().signal,
+    );
+    expect(await collect(stream)).toEqual([
+      { type: 'log', stream: 'stdout', ts: 't1', line: 'one' },
+      { type: 'log', stream: 'stderr', line: 'two' },
+      { type: 'end', reason: 'completed' },
+    ]);
+    expect(seen[0]!.url).toBe('POST /actions/stream');
+    expect(seen[0]!.body).toEqual({
+      user: 'user-3',
+      role: 'viewer',
+      action: 'docker.container.logs',
+      target: 'local',
+      params: { id: 'aaa111', follow: true, tail: 20, since: 1700000000 },
+    });
+  });
+
+  it('stops after the end frame', async () => {
+    const { client } = await start(({ res }) => {
+      ndjson(res);
+      res.end('{"end":{"reason":"max_bytes"}}\n{"stream":"stdout","line":"late"}\n');
+    });
+    const stream = await client.streamContainerLogs(
+      actor,
+      'local',
+      options,
+      new AbortController().signal,
+    );
+    expect(await collect(stream)).toEqual([{ type: 'end', reason: 'max_bytes' }]);
+  });
+
+  it.each([
+    ['an error frame', `{"error":{"code":"upstream_error"}}\n`],
+    ['invalid JSON', `not json ${SENTINEL}\n`],
+    ['an unknown frame shape', `{"foo":"${SENTINEL}"}\n`],
+    ['a connection that ends without an end frame', `{"stream":"stdout","line":"x"}\n`],
+    ['an over-long line', `${'a'.repeat(200 * 1024)}`],
+  ])('fails with fixed text on %s', async (_name, payload) => {
+    const { client } = await start(({ res }) => {
+      ndjson(res);
+      res.end(payload);
+    });
+    const stream = await client.streamContainerLogs(
+      actor,
+      'local',
+      options,
+      new AbortController().signal,
+    );
+    const error = await collect(stream).then(
+      () => undefined,
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    expect(String((error as Error).message)).not.toContain(SENTINEL);
+    expect(JSON.stringify(error)).not.toContain(SENTINEL);
+  });
+
+  it.each([
+    [404, 'not_found', 404],
+    [403, 'forbidden', 403],
+    [422, 'invalid_params', 400],
+  ])('maps a %i JSON error before the first byte', async (status, code, expected) => {
+    const { client } = await start(({ res }) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: { code, message: SENTINEL } }));
+    });
+    const error = await client
+      .streamContainerLogs(actor, 'local', options, new AbortController().signal)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    expect((error as ExecutorActionError).status).toBe(expected);
+    expect((error as Error).message).not.toContain(SENTINEL);
+  });
+
+  it('destroys the upstream request when the signal aborts', async () => {
+    let upstream!: Upstream;
+    const { client } = await start((u) => {
+      upstream = u;
+      ndjson(u.res);
+      u.res.write('{"stream":"stdout","line":"one"}\n');
+    });
+    const controller = new AbortController();
+    const stream = await client.streamContainerLogs(actor, 'local', options, controller.signal);
+    const first = await stream.next();
+    expect(first.value).toEqual({ type: 'log', stream: 'stdout', line: 'one' });
+    const pending = stream.next();
+    controller.abort();
+    expect((await pending).done).toBe(true);
+    await upstream.closed;
+  });
+
+  it('destroys the upstream request when the consumer returns early', async () => {
+    let upstream!: Upstream;
+    const { client } = await start((u) => {
+      upstream = u;
+      ndjson(u.res);
+      u.res.write('{"stream":"stdout","line":"one"}\n');
+    });
+    const stream = await client.streamContainerLogs(
+      actor,
+      'local',
+      options,
+      new AbortController().signal,
+    );
+    await stream.next();
+    await stream.return(undefined);
+    await upstream.closed;
+  });
+
+  it('rejects at once when the signal is already aborted', async () => {
+    const { client, seen } = await start(({ res }) => res.end());
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      client.streamContainerLogs(actor, 'local', options, controller.signal),
+    ).rejects.toBeInstanceOf(ExecutorActionError);
+    expect(seen).toHaveLength(0);
   });
 });

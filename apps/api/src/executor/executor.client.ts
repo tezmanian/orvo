@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import type { ClientRequest, IncomingMessage } from 'node:http';
 import { Agent, request } from 'node:https';
 import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { z } from 'zod';
@@ -181,6 +182,37 @@ export type DockerContainerActionResult = z.infer<typeof containerActionResultSc
 export type DockerConfirmation = z.infer<typeof dockerConfirmationSchema>;
 /** Container actions that need a confirmation token (destructive, ADR 0009). */
 export type DestructiveContainerAction = 'stop' | 'restart';
+
+/** Time to connect and receive the response headers of a stream; there is no overall timeout (the executor ends streams after 5 minutes). */
+const STREAM_CONNECT_TIMEOUT_MS = 10_000;
+/** Longest NDJSON line the client buffers (the executor splits log lines at 64 KiB). */
+const MAX_STREAM_LINE_BYTES = 128 * 1024;
+
+export interface LogStreamOptions {
+  id: string;
+  follow: boolean;
+  tail: number;
+  /** Unix seconds. */
+  since?: number;
+}
+
+const logFrameSchema = z.union([
+  z.object({
+    stream: z.enum(['stdout', 'stderr']),
+    ts: z.string().max(64).optional(),
+    line: z.string(),
+  }),
+  z.object({ end: z.object({ reason: z.string().max(64) }) }),
+  z.object({ error: z.object({ code: z.string().max(64) }) }),
+]);
+
+/**
+ * A validated frame of a log stream. `end` is the last frame. An executor
+ * `error` frame is thrown as `ExecutorActionError`, never yielded.
+ */
+export type LogFrame =
+  | { type: 'log'; stream: 'stdout' | 'stderr'; ts?: string; line: string }
+  | { type: 'end'; reason: string };
 
 /** Fixed placeholder target of `docker.host.list`; never a valid endpoint name. */
 const DOCKER_HOST_LIST_TARGET = '_hosts';
@@ -404,6 +436,43 @@ export class ExecutorClient implements OnModuleDestroy {
     return parseResult(containerActionResultSchema, result);
   }
 
+  /**
+   * Opens the log stream of a container (`docker.container.logs`, ADR 0011).
+   * Resolves once the executor answered 200, so errors before the first byte
+   * (`not_found`, `forbidden`, ...) reject here as `ExecutorActionError`. The
+   * returned generator yields validated frames and finishes after the `end`
+   * frame; an `error` frame, an invalid or oversized line or a connection that
+   * drops without `end` throw `ExecutorActionError` with fixed text (log lines
+   * and executor messages are never copied). Aborting `signal` or calling
+   * `return()` destroys the upstream request. Reading pauses the upstream
+   * (backpressure) while the consumer is busy.
+   */
+  async streamContainerLogs(
+    actor: ExecutorActor,
+    host: string,
+    options: LogStreamOptions,
+    signal: AbortSignal,
+  ): Promise<AsyncGenerator<LogFrame, void>> {
+    const params: Record<string, number | boolean | string> = {
+      id: options.id,
+      follow: options.follow,
+      tail: options.tail,
+      ...(options.since !== undefined ? { since: options.since } : {}),
+    };
+    const { req, res } = await this.postStream(
+      '/actions/stream',
+      {
+        user: actor.id,
+        role: actor.role,
+        action: 'docker.container.logs',
+        target: host,
+        params,
+      },
+      signal,
+    );
+    return readLogFrames(req, res, signal);
+  }
+
   /** Lists entry metadata (never secrets). */
   async listCredentials(actor: ExecutorActor): Promise<CredentialMetadata[]> {
     const result = await this.runAction(actor, 'credentials.entry.list', 'all');
@@ -499,6 +568,82 @@ export class ExecutorClient implements OnModuleDestroy {
     });
   }
 
+  /**
+   * POST with a JSON body whose answer is an NDJSON stream. Private on
+   * purpose, like `postJson`. Resolves with the response once the status is
+   * 200; any other status or failure rejects with a fixed-text
+   * `ExecutorActionError`. Only the connect/header phase has a timeout.
+   */
+  private postStream(
+    path: string,
+    body: unknown,
+    signal: AbortSignal,
+  ): Promise<{ req: ClientRequest; res: IncomingMessage }> {
+    const payload = Buffer.from(JSON.stringify(body), 'utf8');
+    if (payload.length > MAX_REQUEST_BYTES) {
+      return Promise.reject(new ExecutorActionError('invalid_params'));
+    }
+    if (signal.aborted) return Promise.reject(new ExecutorActionError('upstream_unavailable'));
+    return new Promise((resolve, reject) => {
+      const req = request(
+        new URL(path, this.origin),
+        {
+          method: 'POST',
+          agent: this.agent,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length },
+        },
+        (res) => {
+          clearTimeout(timer);
+          if (res.statusCode === 200) {
+            resolve({ req, res });
+            return;
+          }
+          const chunks: Buffer[] = [];
+          let size = 0;
+          res.on('data', (chunk: Buffer) => {
+            size += chunk.length;
+            if (size > MAX_RESPONSE_BYTES) {
+              req.destroy(new ExecutorActionError('upstream_error'));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            let code = '';
+            try {
+              const failure = errorSchema.safeParse(
+                JSON.parse(Buffer.concat(chunks).toString('utf8')),
+              );
+              if (failure.success) code = failure.data.error.code;
+            } catch {
+              // Fixed text for the unknown code below.
+            }
+            reject(new ExecutorActionError(code));
+          });
+          res.on('error', () => reject(new ExecutorActionError('upstream_unavailable')));
+        },
+      );
+      const onAbort = () => req.destroy();
+      const timer = setTimeout(
+        () => req.destroy(new ExecutorActionError('upstream_timeout')),
+        STREAM_CONNECT_TIMEOUT_MS,
+      );
+      signal.addEventListener('abort', onAbort, { once: true });
+      req.on('close', () => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', onAbort);
+      });
+      req.on('error', (error) =>
+        reject(
+          error instanceof ExecutorActionError
+            ? error
+            : new ExecutorActionError('upstream_unavailable'),
+        ),
+      );
+      req.end(payload);
+    });
+  }
+
   private getJson(path: string): Promise<unknown> {
     return new Promise((resolve, reject) => {
       const req = request(
@@ -533,6 +678,65 @@ export class ExecutorClient implements OnModuleDestroy {
       req.end();
     });
   }
+}
+
+/**
+ * Reads NDJSON frames from `res`. Destroying the request in `finally` covers
+ * every exit: end frame, error, abort and `return()` by the consumer.
+ */
+async function* readLogFrames(
+  req: ClientRequest,
+  res: IncomingMessage,
+  signal: AbortSignal,
+): AsyncGenerator<LogFrame, void> {
+  let pending: Buffer = Buffer.alloc(0);
+  try {
+    // Iterating `res` pauses it while the consumer processes a frame.
+    for await (const chunk of res as AsyncIterable<Buffer>) {
+      pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+      let newline: number;
+      while ((newline = pending.indexOf(0x0a)) !== -1) {
+        const line = pending.subarray(0, newline);
+        pending = pending.subarray(newline + 1);
+        if (line.length === 0) continue;
+        const frame = parseFrame(line);
+        yield frame;
+        if (frame.type === 'end') return;
+      }
+      if (pending.length > MAX_STREAM_LINE_BYTES) throw new ExecutorActionError('upstream_error');
+    }
+    if (signal.aborted) return;
+    // The stream closed without an `end` frame (or with an unterminated line).
+    throw new ExecutorActionError('upstream_unavailable');
+  } catch (error) {
+    if (signal.aborted) return;
+    throw error instanceof ExecutorActionError
+      ? error
+      : new ExecutorActionError('upstream_unavailable');
+  } finally {
+    req.destroy();
+  }
+}
+
+/** Throws a fixed-text error for invalid lines and error frames; the line is never copied. */
+function parseFrame(line: Buffer): LogFrame {
+  let json: unknown;
+  try {
+    json = JSON.parse(line.toString('utf8'));
+  } catch {
+    throw new ExecutorActionError('upstream_error');
+  }
+  const parsed = logFrameSchema.safeParse(json);
+  if (!parsed.success) throw new ExecutorActionError('upstream_error');
+  const frame = parsed.data;
+  if ('error' in frame) throw new ExecutorActionError('upstream_error');
+  if ('end' in frame) return { type: 'end', reason: frame.end.reason };
+  return {
+    type: 'log',
+    stream: frame.stream,
+    ...(frame.ts ? { ts: frame.ts } : {}),
+    line: frame.line,
+  };
 }
 
 function parseResult<T extends z.ZodType>(schema: T, value: unknown): z.infer<T> {
