@@ -216,3 +216,34 @@ func timestamp(v string) string {
 	}
 	return t.UTC().Format(time.RFC3339)
 }
+
+// RestartResult is the result of k8s.workload.restart.
+type RestartResult struct {
+	Kind        string `json:"kind"`
+	Namespace   string `json:"namespace"`
+	Name        string `json:"name"`
+	RestartedAt string `json:"restartedAt"`
+}
+
+// ScaleResult is the result of k8s.workload.scale. Replicas is the desired
+// count the cluster reports after the change.
+type ScaleResult struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Replicas  int64  `json:"replicas"`
+}
+
+// workloadPatchIn is the part of a PATCH response that is read (restart).
+type workloadPatchIn struct {
+	Metadata struct {
+		Name string `json:"name"`
+	} `json:"metadata"`
+}
+
+// scaleIn is the part of a scale subresource response that is read.
+type scaleIn struct {
+	Spec struct {
+		Replicas *int64 `json:"replicas"`
+	} `json:"spec"`
+}

@@ -188,18 +188,40 @@ func TestClientUnreachable(t *testing.T) {
 // TestAllowedRequestsPinned pins the complete set of requests the client may
 // send. Adding an API path or method must show up here in review.
 func TestAllowedRequestsPinned(t *testing.T) {
-	allowed := []string{
-		"/api/v1/namespaces",
-		"/apis/apps/v1/namespaces/default/deployments",
-		"/apis/apps/v1/namespaces/default/statefulsets",
-		"/apis/apps/v1/namespaces/default/daemonsets",
-		"/apis/apps/v1/namespaces/kube-system/deployments",
-		"/api/v1/namespaces/a/pods",
-		"/api/v1/namespaces/my-ns-1/pods",
+	type pair struct{ method, path string }
+	allowed := []pair{
+		{http.MethodGet, "/api/v1/namespaces"},
+		{http.MethodGet, "/apis/apps/v1/namespaces/default/deployments"},
+		{http.MethodGet, "/apis/apps/v1/namespaces/default/statefulsets"},
+		{http.MethodGet, "/apis/apps/v1/namespaces/default/daemonsets"},
+		{http.MethodGet, "/apis/apps/v1/namespaces/kube-system/deployments"},
+		{http.MethodGet, "/api/v1/namespaces/a/pods"},
+		{http.MethodGet, "/api/v1/namespaces/my-ns-1/pods"},
+		{http.MethodGet, "/api/v1/namespaces/default/pods/web-1/log"},
+		{http.MethodGet, "/api/v1/namespaces/default/pods/web.1-a/log"},
+		{http.MethodPatch, "/apis/apps/v1/namespaces/default/deployments/web"},
+		{http.MethodPatch, "/apis/apps/v1/namespaces/default/statefulsets/db"},
+		{http.MethodPatch, "/apis/apps/v1/namespaces/default/daemonsets/agent"},
+		{http.MethodPatch, "/apis/apps/v1/namespaces/default/deployments/web/scale"},
+		{http.MethodPatch, "/apis/apps/v1/namespaces/default/statefulsets/db/scale"},
 	}
+	isAllowed := map[pair]bool{}
 	for _, p := range allowed {
-		if err := checkRequest(http.MethodGet, p); err != nil {
-			t.Errorf("GET %s should be allowed: %v", p, err)
+		isAllowed[p] = true
+		if err := checkRequest(p.method, p.path); err != nil {
+			t.Errorf("%s %s should be allowed: %v", p.method, p.path, err)
+		}
+	}
+	// Every other method on every allowed path is denied.
+	methods := []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions, http.MethodConnect, http.MethodTrace, "get", "patch", ""}
+	for _, m := range methods {
+		for _, p := range allowed {
+			if isAllowed[pair{m, p.path}] {
+				continue
+			}
+			if err := checkRequest(m, p.path); err == nil {
+				t.Errorf("%q %s should be denied", m, p.path)
+			}
 		}
 	}
 	denied := []string{
@@ -211,16 +233,42 @@ func TestAllowedRequestsPinned(t *testing.T) {
 		"/api/v1/namespaces/default",
 		"/api/v1/namespaces/default/secrets",
 		"/api/v1/namespaces/default/pods/web-1",
-		"/api/v1/namespaces/default/pods/web-1/log",
+		"/api/v1/namespaces/default/pods/web-1/",
+		"/api/v1/namespaces/default/pods/web-1/log/",
 		"/api/v1/namespaces/default/pods/web-1/exec",
+		"/api/v1/namespaces/default/pods/web-1/attach",
+		"/api/v1/namespaces/default/pods/web-1/portforward",
+		"/api/v1/namespaces/default/pods/web-1/eviction",
+		"/api/v1/namespaces/default/pods/web-1/status",
+		"/api/v1/namespaces/default/pods/web-1/proxy/log",
+		"/api/v1/namespaces/default/pods/web-1/log/extra",
+		"/api/v1/namespaces/default/pods/../secrets/log",
+		"/api/v1/namespaces/default/pods/a..b/log",
+		"/api/v1/namespaces/default/pods/%2e%2e/log",
+		"/api/v1/namespaces/default/pods/Web/log",
+		"/api/v1/namespaces/default/pods/-web/log",
+		"/api/v1/namespaces/default/pods//log",
 		"/api/v1/namespaces/default/configmaps",
 		"/api/v1/secrets",
 		"/api/v1/pods",
 		"/api/v1/nodes",
 		"/apis/apps/v1/deployments",
 		"/apis/apps/v1/namespaces/default/replicasets",
-		"/apis/apps/v1/namespaces/default/deployments/web/scale",
+		"/apis/apps/v1/namespaces/default/replicasets/web",
+		"/apis/apps/v1/namespaces/default/replicasets/web/scale",
 		"/apis/apps/v1/namespaces/default/deployments/",
+		"/apis/apps/v1/namespaces/default/deployments/web/",
+		"/apis/apps/v1/namespaces/default/deployments/web/status",
+		"/apis/apps/v1/namespaces/default/deployments/web/rollback",
+		"/apis/apps/v1/namespaces/default/deployments/web/scale/",
+		"/apis/apps/v1/namespaces/default/deployments/web/scale/extra",
+		"/apis/apps/v1/namespaces/default/daemonsets/agent/scale",
+		"/apis/apps/v1/namespaces/default/deployments/../statefulsets/db",
+		"/apis/apps/v1/namespaces/default/deployments/a..b",
+		"/apis/apps/v1/namespaces/default/deployments/Web",
+		"/apis/apps/v1/namespaces/default/deployments/web?dryRun=All",
+		"/apis/apps/v1/namespaces/" + strings.Repeat("a", 64) + "/deployments/web",
+		"/apis/apps/v1/namespaces/default/deployments/web\n",
 		"/apis/batch/v1/namespaces/default/jobs",
 		"/api/v1/namespaces/../secrets",
 		"/api/v1/namespaces/default/../kube-system/pods",
@@ -240,14 +288,9 @@ func TestAllowedRequestsPinned(t *testing.T) {
 		"https://evil.example/api/v1/namespaces",
 	}
 	for _, p := range denied {
-		if err := checkRequest(http.MethodGet, p); err == nil {
-			t.Errorf("GET %q should be denied", p)
-		}
-	}
-	for _, m := range []string{http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodHead, http.MethodOptions, http.MethodConnect, http.MethodTrace, "get", ""} {
-		for _, p := range allowed {
+		for _, m := range []string{http.MethodGet, http.MethodPatch, http.MethodPost, http.MethodPut, http.MethodDelete} {
 			if err := checkRequest(m, p); err == nil {
-				t.Errorf("%q %s should be denied", m, p)
+				t.Errorf("%s %q should be denied", m, p)
 			}
 		}
 	}
@@ -262,6 +305,9 @@ func TestDeniedRequestsNeverReachTheServer(t *testing.T) {
 	attempts := []struct{ method, path string }{
 		{http.MethodPost, "/api/v1/namespaces"},
 		{http.MethodPut, "/api/v1/namespaces/default/pods"},
+		{http.MethodPatch, "/api/v1/namespaces/default/pods/web-1"},
+		{http.MethodPatch, "/api/v1/namespaces/default/secrets/x"},
+		{http.MethodDelete, "/apis/apps/v1/namespaces/default/deployments/web"},
 		{http.MethodDelete, "/api/v1/namespaces/default/pods"},
 		{http.MethodGet, "/api/v1/namespaces/default/secrets"},
 		{http.MethodGet, "/api/v1/namespaces/../secrets"},
