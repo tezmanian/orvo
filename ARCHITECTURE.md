@@ -207,7 +207,53 @@ be restarted** to load the new certificate (no hot reload yet).
 
 **Accepted risk.** The client key is readable by the API process; a compromised
 API can use it, but only to trigger actions the executor allows (ADR 0002).
-Enrolment of host agents is out of scope here (separate ticket).
+Enrolment of host agents is described in [Host agents](#host-agents-registry-enrolment-and-agent-listener).
+
+## Host agents: registry, enrolment and agent listener
+
+Implements ADR 0013 in `services/executor` (`internal/agentreg`, `internal/pki`).
+The agent program itself, the API routes and the UI are separate tickets.
+
+**Listener.** A second `http.Server` (TLS 1.3, session tickets off), disabled
+unless `ORVO_EXECUTOR_AGENT_ADDR` is set or `executor serve -agent-listener` is
+given. Default address `127.0.0.1:4101`; any non-loopback address also needs
+`ORVO_EXECUTOR_AGENT_ALLOW_LAN=true`. An invalid address stops the executor.
+
+| Endpoint                          | Auth               | Purpose                                        |
+| --------------------------------- | ------------------ | ---------------------------------------------- |
+| `POST /agent/v1/enrol`            | server TLS + token | exchange token + CSR (PEM) for a certificate   |
+| `GET /agent/v1/jobs`              | mTLS (agent cert)  | long poll (25 s), `200` job or `204` none      |
+| `POST /agent/v1/jobs/{id}/result` | mTLS (agent cert)  | upload `{"ok":bool,"data":{...}}` (max 64 KiB) |
+
+**Enrolment.** `agents.token.create` (admin) returns a one-time token once: 32
+random bytes, valid 15 minutes, usable once, at most 10 open. The registry
+`<data-dir>/agents.json` (0600, atomic writes, fail closed on bad mode or
+content) stores only its SHA-256 hash. The consumption is persisted before the
+certificate is issued. Wrong, unknown, expired and used tokens give the same
+error. The endpoint takes at most 16 KiB, strict JSON, 10 attempts per minute
+per source IP and 60 per minute overall. The executor takes only the ECDSA
+P-256 public key from the CSR; CN `orvo-agent-<id>`, organisation `Orvo-Agent`,
+URI SAN `urn:orvo:agent:<id>` and `clientAuth` are set by the executor (no DNS
+SAN `orvo-api`). Only the signer in `internal/pki` holds the CA key.
+
+**Separation.** The API listener rejects agent certificates and the agent
+listener rejects everything that is not an agent certificate of a known, not
+revoked agent, both at the handshake and on every request.
+
+**Revocation.** `agents.revoke` (admin, destructive, confirmation token) puts the
+certificate serial on `pki/agent-revoked.json` (re-read on every handshake and
+request, like ADR 0008), marks the agent revoked and ends its waiting polls and
+open jobs. A missing or defective list denies everything.
+
+**Actions.** `agents.token.create`, `agents.list`, `agents.revoke` (admin) and
+`host.system.info`, `host.service.status` (viewer, target = agent ID). The
+`unit` parameter of `host.service.status` must be on the allowlist
+`<data-dir>/agent-services.json` (`{"units":["sshd.service"]}`, default empty =
+everything rejected; mode must not allow group/other writes). Agent answers are
+checked against a fixed schema (`os`, `kernel`, `uptimeSeconds`; `unit`,
+`activeState`, `subState`). Per agent at most 8 queued and 16 open jobs; a
+job waits 30 s for an answer (`upstream_unavailable` if the agent does not
+poll). Enrolment attempts are written to the audit log, never the token.
 
 ## Action registry, authorisation and confirmation
 

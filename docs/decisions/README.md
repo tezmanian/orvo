@@ -20,3 +20,4 @@ Consequences.
 | 0010 | [Authentication: local accounts, sessions and TOTP](0010-authentication.md)                              | Accepted |
 | 0011 | [Executor streaming actions and Docker container control](0011-executor-streaming-actions.md)            | Accepted |
 | 0012 | [Audit log for all state-changing actions](0012-audit.md)                                                | Accepted |
+| 0013 | [Host agent: enrolment, agent listener and fixed host actions](0013-host-agent.md)                       | Accepted |
