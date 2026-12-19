@@ -30,8 +30,12 @@ reasoning are in [docs/decisions](docs/decisions).
 
 ### Web app shell
 
-- **Single origin**: `next.config.ts` rewrites `/api/*` to `ORVO_API_URL`
-  (server-side variable, default `http://127.0.0.1:4000`). The browser only uses
+- **Single origin**: a route handler (`src/app/api/[...path]`,
+  `src/lib/api-proxy.ts`) proxies `/api/*` to `ORVO_API_URL` (server-side
+  variable, default `http://127.0.0.1:4000`). The variable is read per request:
+  a Next.js `rewrites()` entry is evaluated at build time and would bake the
+  URL into the container image (ADR 0014). The handler only forwards paths
+  below `/api/` to that fixed host. The browser only uses
   relative URLs; `Origin` and `Cookie` are passed through, so the API's origin
   check works as long as `ORVO_WEB_ORIGIN` equals the browser origin.
 - **API client** (`src/lib/api`): fetch wrapper (`client.ts`) that sends
@@ -671,7 +675,7 @@ handling unchanged (a plain GET) and fits the NDJSON framing of the executor
   `docker.container_logs_end` (reason or code, duration, frame and byte
   counts) with target `docker.container`. Log lines never appear in the audit
   log, the server log, error messages or parse errors.
-- **Proxies.** A reverse proxy or the Next.js rewrite must pass SSE without
+- **Proxies.** A reverse proxy or the Next.js `/api` proxy must pass SSE without
   buffering (the API sets `X-Accel-Buffering: no` and `Cache-Control:
 no-transform`); to be verified with the web viewer.
 
@@ -707,11 +711,12 @@ path or action pass-through and no credential in the web app.
   ANSI sequences are stripped. Pause, clear and autoscroll (off when the user
   scrolls up) are local. Closing the drawer or switching containers closes the
   source and clears all timers.
-- **SSE through the Next rewrite.** Checked with `next start` and a local
+- **SSE through the Next `/api` proxy.** Originally checked with a rewrite; re-checked
+  with the route handler (ADR 0014), `next start` and a local
   fake SSE server that sends one event per second: events arrive at the
   browser one by one without delay and uncompressed
   (`text/event-stream` is not compressed by Next), also with
-  `Accept-Encoding: gzip` and without `no-transform`. The rewrite therefore
+  `Accept-Encoding: gzip` and without `no-transform`. The proxy therefore
   does not buffer SSE and `compress` stays at its default. Compression of
   other responses belongs to the reverse proxy (#23).
 
@@ -802,6 +807,42 @@ calls come in later parts.
   the clean environment and the missing credentials there is no network, file
   system or syscall isolation yet; a malicious approved plugin can read what the
   core user can read. Approval by the admin is the only barrier for now.
+
+## Deployment
+
+`deploy/compose.yml` runs Orvo on one homelab machine (ADR 0014). Images are
+built from the repository root (`services/executor/Dockerfile`,
+`apps/api/Dockerfile`, `apps/web/Dockerfile`; multi-stage, base images pinned
+by digest, final `USER 10001`).
+
+```
+browser ─▶ 127.0.0.1:3000 ─▶ web ──app-net (internal)──▶ api ──executor-net (internal)──▶ executor ─▶ /var/run/docker.sock
+```
+
+- **Services.** `init` (one-shot: `executor init -if-missing -san executor
+-export-dir /export`), `executor`, `api`, `web`. No database container
+  (ADR 0005). Start order via `depends_on` with `service_completed_successfully`
+  (init) and `service_healthy` (executor, api).
+- **Exposure.** Only `web` publishes a port (`ORVO_BIND_ADDR`, default
+  `127.0.0.1`). `app-net` and `executor-net` are `internal: true`.
+- **Docker socket.** Only `executor`, as non-root with `group_add: DOCKER_GID`.
+  The endpoint comes from a Compose `configs` entry mounted as
+  `docker.json` (`ORVO_EXECUTOR_DOCKER_CONFIG`), mode 0400.
+- **Hardening.** All services: `read_only`, `cap_drop: ALL`,
+  `no-new-privileges`. Writable locations: volume `executor-data`
+  (`/data/executor`), volume `api-data` (`/data`), tmpfs `/tmp` and the Next.js
+  cache.
+- **Volumes.** `executor-data` (PKI, credential key, credentials),
+  `executor-client` (API client certificate, key and CA certificate; mounted
+  read-only into the API; never the CA key), `api-data` (`orvo.db`).
+- **Health checks.** executor: `executor healthcheck` (TCP connect, no
+  request); api: `GET /api/health`; web: `GET /`.
+- **Policy test.** `scripts/test-deploy.sh` (part of `pnpm check:sh`) checks
+  the compose file and Dockerfiles statically: digest pins, non-root, socket
+  only in the executor, loopback port binding, hardening options, no database
+  service, no secrets.
+- **Backup.** SQLite file (consistent copy) plus `executor-data`; the
+  credential key is kept separately (see `deploy/README.md`).
 
 ## Conventions
 

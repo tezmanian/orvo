@@ -113,6 +113,13 @@ These rules apply to every feature and every plugin:
   deleted by a daily cleanup.
 - **Least privilege** for all upstream credentials (scoped Proxmox API tokens,
   Kubernetes RBAC roles, read-only UniFi users where possible).
+- **Deployment baseline.** The supported install is `deploy/compose.yml`
+  (ADR 0014): only the web UI publishes a port, by default on `127.0.0.1`;
+  api and executor are on internal networks; only the executor mounts the
+  Docker socket; all containers are non-root, read-only and drop all
+  capabilities; images contain no secrets and base images are pinned by digest.
+  Backups cover the SQLite database and the executor data directory, with the
+  credential key stored separately.
 - **Fail-fast configuration.** The API validates all environment variables at
   startup and refuses to start on invalid values; the data directory is 0700.
 - **Plugins are isolated** and only get the permissions their manifest declares
