@@ -69,7 +69,7 @@ func TestReadActionsReturnOnlyDTOFields(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantClients := []Client{
+	wantClients := []NetworkClient{
 		{Name: "Laptop", IP: "192.168.1.50", MAC: "11:22:33:44:55:01", Connection: "wireless", SSID: "HomeNet"},
 		{Name: "nas", IP: "192.168.1.60", MAC: "11:22:33:44:55:02", Connection: "wired"},
 		{MAC: "11:22:33:44:55:03", Connection: "wireless"},

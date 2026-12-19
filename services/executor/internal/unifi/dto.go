@@ -57,8 +57,8 @@ const (
 	ConnectionWireless = "wireless"
 )
 
-// Client is one network client.
-type Client struct {
+// NetworkClient is one network client.
+type NetworkClient struct {
 	Name       string `json:"name"`
 	IP         string `json:"ip"`
 	MAC        string `json:"mac"`
@@ -67,9 +67,9 @@ type Client struct {
 }
 
 // ClientList is the result of unifi.client.list.
-type ClientList struct {
+	Site      string          `json:"site"`
 	Site      string   `json:"site"`
-	Clients   []Client `json:"clients"`
+	Truncated bool            `json:"truncated,omitempty"`
 	Truncated bool     `json:"truncated,omitempty"`
 }
 
@@ -189,7 +189,7 @@ func mapDevices(site string, in []upstreamDevice) DeviceList {
 }
 
 func mapClients(site string, in []upstreamClient) ClientList {
-	out := ClientList{Site: site, Clients: make([]Client, 0, len(in))}
+	out := ClientList{Site: site, Clients: make([]NetworkClient, 0, len(in))}
 	for _, c := range in {
 		if len(out.Clients) >= maxItems {
 			out.Truncated = true
@@ -199,7 +199,7 @@ func mapClients(site string, in []upstreamClient) ClientList {
 		if name == "" {
 			name = c.Hostname
 		}
-		cl := Client{Name: clean(name), IP: clean(c.IP), MAC: clean(c.MAC), Connection: ConnectionWired}
+		cl := NetworkClient{Name: clean(name), IP: clean(c.IP), MAC: clean(c.MAC), Connection: ConnectionWired}
 		if !c.IsWired {
 			cl.Connection = ConnectionWireless
 			cl.SSID = clean(c.ESSID)
