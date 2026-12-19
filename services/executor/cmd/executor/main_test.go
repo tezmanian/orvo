@@ -132,3 +132,38 @@ func TestServeWithBadKeyFails(t *testing.T) {
 		t.Fatalf("serve with short key = %d, want 1", code)
 	}
 }
+
+func TestInitIfMissingIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	exportDir := t.TempDir()
+	if code, _, e := runCmd("init", "-if-missing", "-san", "executor", "-data-dir", dir, "-export-dir", exportDir); code != 0 {
+		t.Fatalf("first init = %d: %s", code, e)
+	}
+	keyBefore := readFile(t, credstore.KeyPath(dir))
+	caBefore := readFile(t, filepath.Join(pki.PKIDir(dir), pki.CAKeyFile))
+	if err := os.Remove(filepath.Join(exportDir, pki.ClientKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, e := runCmd("init", "-if-missing", "-san", "executor", "-data-dir", dir, "-export-dir", exportDir)
+	if code != 0 {
+		t.Fatalf("second init = %d: %s", code, e)
+	}
+	if !bytes.Equal(keyBefore, readFile(t, credstore.KeyPath(dir))) {
+		t.Fatal("credential key was replaced")
+	}
+	if !bytes.Equal(caBefore, readFile(t, filepath.Join(pki.PKIDir(dir), pki.CAKeyFile))) {
+		t.Fatal("PKI was replaced")
+	}
+	// The export is refreshed from the existing PKI.
+	readFile(t, filepath.Join(exportDir, pki.ClientKeyFile))
+	if _, err := os.Stat(filepath.Join(exportDir, pki.CAKeyFile)); err == nil {
+		t.Fatal("CA key was exported")
+	}
+}
+
+func TestInitIfMissingRejectsForce(t *testing.T) {
+	if code, _, _ := runCmd("init", "-if-missing", "-force", "-data-dir", t.TempDir()); code != 2 {
+		t.Fatalf("init -if-missing -force = %d, want 2", code)
+	}
+}

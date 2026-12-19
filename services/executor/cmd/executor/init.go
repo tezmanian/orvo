@@ -31,7 +31,12 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	force := fs.Bool("force", false, "replace an existing PKI and credential key (invalidates all issued certificates and makes stored credentials unreadable)")
 	san := fs.String("san", "", "comma-separated extra DNS names/IPs for the server certificate")
 	exportDir := fs.String("export-dir", "", "also write API client cert/key and CA cert (never the CA key) to this directory")
+	ifMissing := fs.Bool("if-missing", false, "succeed without changes when PKI and credential key already exist (idempotent bootstrap, e.g. in Compose); never replaces anything")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *ifMissing && *force {
+		fmt.Fprintln(stderr, "executor init: -if-missing and -force are mutually exclusive")
 		return 2
 	}
 	var sans []string
@@ -45,6 +50,10 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	case pkiExists(dir) && !*force:
 		// Retrofit: an existing PKI is never touched without -force; only a
 		// missing credential key is added.
+		if credstore.KeyExists(*dataDir) && *ifMissing {
+			fmt.Fprintf(stdout, "PKI and credential key in %s already exist and were left unchanged\n", *dataDir)
+			return export(dir, *exportDir, stdout, stderr)
+		}
 		if credstore.KeyExists(*dataDir) {
 			fmt.Fprintf(stderr, "executor init: PKI and credential key already exist in %s; refusing to overwrite (use -force to replace both, which invalidates all issued certificates and makes stored credentials unreadable)\n", *dataDir)
 			return 1
