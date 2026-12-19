@@ -192,7 +192,7 @@ func TestNamespaceNameLimits(t *testing.T) {
 func TestRolesAndRegistration(t *testing.T) {
 	e := setup(t)
 	names := e.reg.Names()
-	want := []string{ActionNamespaceList, ActionPodList, ActionWorkloadList}
+	want := []string{ActionNamespaceList, ActionPodList, ActionPodLogs, ActionWorkloadList, ActionWorkloadRestart, ActionWorkloadScale}
 	var got []string
 	for _, n := range names {
 		if strings.HasPrefix(n, "k8s.") {
@@ -204,8 +204,19 @@ func TestRolesAndRegistration(t *testing.T) {
 	}
 	for _, n := range got {
 		spec, _ := e.reg.Lookup(n)
-		if spec.MinRole != action.RoleViewer || spec.Destructive || spec.StreamHandler != nil {
-			t.Errorf("%s: role %s destructive %v", n, spec.MinRole, spec.Destructive)
+		switch n {
+		case ActionWorkloadRestart, ActionWorkloadScale:
+			if spec.MinRole != action.RoleOperator || !spec.Destructive || spec.StreamHandler != nil {
+				t.Errorf("%s: role %s destructive %v", n, spec.MinRole, spec.Destructive)
+			}
+		case ActionPodLogs:
+			if spec.MinRole != action.RoleViewer || spec.Destructive || spec.StreamHandler == nil {
+				t.Errorf("%s: role %s destructive %v", n, spec.MinRole, spec.Destructive)
+			}
+		default:
+			if spec.MinRole != action.RoleViewer || spec.Destructive || spec.StreamHandler != nil {
+				t.Errorf("%s: role %s destructive %v", n, spec.MinRole, spec.Destructive)
+			}
 		}
 	}
 	// Unknown roles are denied.
