@@ -525,6 +525,58 @@ capability registry yet.
 - Scans and admin actions are serialised in the service; state changes are
   compare-and-set in the repository.
 
+## Plugin host: process supervision
+
+`apps/api/src/plugins` (ADR 0003, decision record 0013). Enabled plugins with a
+current approval run as own child processes; the core supervises them and a
+crashing plugin never affects the core. The capability registry and action
+calls come in later parts.
+
+- **Process model** (`plugin-process.ts`): `PluginSpawner` starts
+  `process.execPath <pluginDir>/dist/index.js` with `shell: false`, a fixed
+  argument list, the plugin directory as working directory and stdio pipes.
+  Manifest v1 has no entry field, so the entry is a fixed convention; the real
+  path must stay inside the plugin directory and neither directory nor entry may
+  be a symlink, otherwise the start is refused (status `failed`, no retry).
+  **stdio is the only transport**; there is no Unix socket.
+- **Environment**: allowlist only (`PATH`, `LANG`, `TZ`) plus
+  `ORVO_PLUGIN_ID` and `ORVO_PLUGIN_PROTOCOL`. `process.env` is never passed on, so
+  plugins get no credentials, database URL or session secrets (ADR 0002).
+  stderr is read up to 4 KiB; only a sanitised excerpt of at most 200
+  characters is ever logged. Every child stream has an `error` handler.
+- **Protocol** (`rpc/protocol.ts`, `rpc/transport.ts`): JSON-RPC 2.0, one message
+  per line. Methods the core calls: `core.handshake`, `core.health`,
+  `core.shutdown`; nothing else exists (no command or HTTP method), requests
+  from the plugin get `-32601`. Messages are limited to 64 KiB (enforced while
+  buffering) and validated with zod; oversized, non-JSON or schema-violating
+  input closes the connection and counts as a failure. Requests time out via
+  the injected scheduler.
+- **Handshake**: first exchange; the plugin must answer with the same protocol
+  version (`1`), a supported `manifestVersion` (current and current - 1) equal to
+  its manifest, and its plugin id. Anything else fails the start.
+- **Supervision** (`PluginSupervisorService`): spawn, handshake, health polling
+  (every 10 s, 5 s timeout, two consecutive misses cause a restart), restart
+  with exponential backoff (1 s, doubling, capped at 60 s, plus jitter), a run of
+  60 s resets the failure counter, after 5 consecutive failures the plugin is
+  `failed` and stays so until an explicit start. Stop sends `core.shutdown`, waits,
+  then SIGTERM and after a grace period SIGKILL; it also runs for disable,
+  approval reset, a vanished directory and at core shutdown. The supervisor
+  follows catalog changes (`PluginCatalogService.onChange`) and re-checks the
+  state before every (re)start. Clock and timers are injected, tests use fake
+  processes and a fake clock.
+- **Status** (in memory, reset by a core restart; no migration): `stopped`,
+  `starting`, `running`, `unhealthy`, `backoff`, `failed` with `restartCount`,
+  `lastError` (failure class only) and `nextRetryAt`, returned as `runtime` by
+  `GET /api/plugins` and `GET /api/plugins/:id`.
+- **Audit** (actor `null`, target = plugin id, no secrets): `plugin.start`,
+  `plugin.stop`, `plugin.failure` (kind, attempt, exit code or signal),
+  `plugin.restart`, `plugin.failed`. A failed audit write is logged and does not
+  stop the supervisor (fail open).
+- **Limitation: no sandbox.** Plugin processes run as the core's user. Apart from
+  the clean environment and the missing credentials there is no network, file
+  system or syscall isolation yet; a malicious approved plugin can read what the
+  core user can read. Approval by the admin is the only barrier for now.
+
 ## Conventions
 
 - Monorepo with pnpm workspaces; Node >= 22.13; TypeScript strict.

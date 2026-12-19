@@ -118,6 +118,14 @@ These rules apply to every feature and every plugin:
   approval. Endpoints (admin only, CSRF, audited): `GET /api/plugins`,
   `GET /api/plugins/:id`, `POST /api/plugins/:id/{approve,deny,enable,disable}`,
   `POST /api/plugins/rescan`.
+- **Plugin processes.** Enabled, approved plugins run as own processes (stdio,
+  clean environment without credentials). The core checks them with health
+  polling, restarts crashed plugins with growing delays and marks a plugin
+  `failed` after repeated failures; a plugin crash never stops the core. The
+  status (`stopped`, `starting`, `running`, `unhealthy`, `backoff`, `failed`) is part
+  of the plugin responses. Start, stop, failure, restart and give-up are audited
+  (`plugin.start`, `plugin.stop`, `plugin.failure`, `plugin.restart`,
+  `plugin.failed`). Plugins are not sandboxed yet (ARCHITECTURE.md).
 
   ```
   (new, valid) -> pending-approval --approve--> approved --enable--> enabled

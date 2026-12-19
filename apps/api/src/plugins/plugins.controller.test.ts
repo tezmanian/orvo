@@ -1,21 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AuditHarness, type TestUser } from '../audit/test-support.js';
+import { PLUGIN_SPAWNER } from './plugin-process.js';
 import { PluginsModule } from './plugins.module.js';
-import { consumerManifest, PluginFixture, providerManifest } from './test-support.js';
+import { consumerManifest, FakeSpawner, PluginFixture, providerManifest } from './test-support.js';
 
 let fixture: PluginFixture;
 let h: AuditHarness;
 let admin: TestUser;
+let spawner: FakeSpawner;
 
 async function start(): Promise<void> {
   h = await new AuditHarness().start({
     imports: [PluginsModule],
     env: { ORVO_PLUGINS_DIR: fixture.pluginsDir },
+    // Fake processes: no real child process is ever started.
+    configure: (builder) => builder.overrideProvider(PLUGIN_SPAWNER).useValue(spawner),
   });
   admin = await h.user('admin');
 }
 
 beforeEach(() => {
+  spawner = new FakeSpawner();
   fixture = new PluginFixture();
   fixture.write('provider', providerManifest());
   fixture.write('consumer', consumerManifest());
@@ -49,6 +54,46 @@ describe('startup scan', () => {
     expect(JSON.stringify(detail.body)).not.toContain(fixture.root);
     // Discovery by the scan is audited without an actor.
     expect((await auditActions()).filter((a) => a.action === 'plugin.discover')).toHaveLength(2);
+  });
+});
+
+describe('runtime status', () => {
+  beforeEach(start);
+
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
+
+  it('shows the process status of every plugin', async () => {
+    const before = await h.send('GET', '/api/plugins/provider', { as: admin });
+    expect(before.body.runtime).toEqual({
+      status: 'stopped',
+      restartCount: 0,
+      lastError: null,
+      nextRetryAt: null,
+    });
+    await h.send('POST', '/api/plugins/provider/approve', {
+      as: admin,
+      body: { permissions: ['resources.read'] },
+    });
+    await h.send('POST', '/api/plugins/provider/enable', { as: admin, body: {} });
+    await flush();
+    const list = await h.send('GET', '/api/plugins', { as: admin });
+    const byId = Object.fromEntries(
+      list.body.plugins.map((p: { id: string; runtime: { status: string } }) => [
+        p.id,
+        p.runtime.status,
+      ]),
+    );
+    expect(byId).toEqual({ broken: 'stopped', consumer: 'stopped', provider: 'running' });
+    expect(spawner.specs.map((s) => s.id)).toEqual(['provider']);
+    expect((await auditActions()).filter((a) => a.action === 'plugin.start')).toEqual([
+      { action: 'plugin.start', targetId: 'provider' },
+    ]);
+
+    await h.send('POST', '/api/plugins/provider/disable', { as: admin, body: {} });
+    await flush();
+    const after = await h.send('GET', '/api/plugins/provider', { as: admin });
+    expect(after.body.runtime.status).toBe('stopped');
+    expect(spawner.last('provider').running).toBe(false);
   });
 });
 
