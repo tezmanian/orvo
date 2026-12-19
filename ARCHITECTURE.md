@@ -347,7 +347,13 @@ syscall filter, `AF_UNIX` kept for `systemctl show`). The token comes from a
 `0600` file or stdin, never an argument. The service is enabled only after
 `orvo-agent enrol` succeeded; an existing `agent.crt` is never overwritten, so
 re-runs are idempotent. `scripts/build-agent-release.sh` (`pnpm release:agent`)
-builds linux/amd64 and linux/arm64 into `dist/agent` with a `SHA256SUMS`;
+builds linux/amd64 and linux/arm64 into `dist/agent` with a `SHA256SUMS`
+(`-trimpath`, `-buildvcs=false`, `CGO_ENABLED=0`, version via ldflags; with
+`CI=true` a missing Go is an error). CI is meant to run it plus
+`scripts/check-shell.sh` on every push/PR and verify the checksums; a
+`release.yml` workflow triggered only by tags `agent-v*` builds the same files
+and publishes them with `SHA256SUMS` as GitHub Release assets (only that job
+has `contents: write`);
 `scripts/test-install-agent.sh` (part of `pnpm check:sh`) tests the installer
 with local files only. Release signing is not part of this yet, and the unit
 has not been tested on a real host.
