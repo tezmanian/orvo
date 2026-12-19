@@ -3,6 +3,11 @@ import qrcode from 'qrcode-generator';
 /**
  * Renders the otpauth URI as an inline SVG. Generated entirely in the browser:
  * the TOTP secret is never sent to a third-party QR service.
+ *
+ * Documented exception to the "no raw colours" rule (checked by
+ * lib/hard-colors.test.ts): the code is black on white regardless of the theme,
+ * because authenticator apps need that contrast to scan it. Do not extend this
+ * to other components.
  */
 export function TotpQr({ value, label }: { value: string; label: string }) {
   const qr = qrcode(0, 'M');

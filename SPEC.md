@@ -96,7 +96,7 @@ These rules apply to every feature and every plugin:
   mutating calls are audited without the token (ARCHITECTURE.md, "Docker REST
   API"). Container logs can be followed live as Server-Sent Events (`viewer`;
   ARCHITECTURE.md, "Container log stream (SSE)").
-  The web UI offers this under `/docker`: a host selector, a container table
+  The web UI offers this under Workloads (`/docker`): a host selector, a container table
   (name, image, status, uptime, ports) with search and status filter, a detail
   drawer (state, mounts, networks, labels) and live logs. Start, stop and
   restart buttons are shown to `operator`/`admin` only (the API enforces the
@@ -172,6 +172,11 @@ These rules apply to every feature and every plugin:
 - **Plugin management**: admins review requested permissions and approve, enable and
   disable plugins under Settings > Plugins (approval needs a confirmation dialog
   that lists the permissions). Plugins do not add sidebar entries.
+- **Web navigation**: a fixed sidebar by resource type (Overview, Workloads,
+  Hosts, Network; Activity and Settings at the bottom) plus a "Search or jump"
+  button (Ctrl/Cmd+K, palette to follow). The source (e.g. Docker host) is a
+  filter on the page, not a menu entry. Credentials, Agents and Plugins are
+  linked from Settings.
 - **Resource**: something a plugin manages, e.g. `docker.container`,
   `proxmox.lxc`.
 - **Capability**: something a plugin can do with a resource, e.g.

@@ -240,7 +240,7 @@ export function LogViewer({ host, id }: { host: string; id: string }) {
           const el = event.currentTarget;
           setAutoscroll(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
         }}
-        className="h-80 overflow-auto rounded-md border bg-black/40 p-2 font-mono text-xs"
+        className="h-80 overflow-auto rounded-md border bg-ground p-2 font-mono text-xs"
       >
         {lines.length === 0 ? (
           <p className="text-muted-foreground">No log lines yet.</p>
@@ -248,7 +248,7 @@ export function LogViewer({ host, id }: { host: string; id: string }) {
           lines.map((line) => (
             <div
               key={line.id}
-              className={`whitespace-pre-wrap break-all ${line.stream === 'stderr' ? 'text-red-300' : ''}`}
+              className={`whitespace-pre-wrap break-all ${line.stream === 'stderr' ? 'text-danger' : ''}`}
             >
               {line.text}
             </div>

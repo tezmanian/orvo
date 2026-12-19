@@ -76,11 +76,15 @@ export function ConfirmDialog({
     ? BUSY_LABELS[state.action]
     : state.kind === 'error'
       ? `Try ${state.action} again`
-      : label;
+      : `${label}…`;
   return (
     <Dialog
       open
-      title={destructive ? `${label} container?` : `${label} failed`}
+      title={
+        destructive
+          ? `${label} container "${state.target.name}" on host "${state.target.host}"?`
+          : `${label} failed`
+      }
       onClose={() => dispatch({ type: 'cancel' })}
     >
       <div className="space-y-4">
@@ -103,7 +107,7 @@ export function ConfirmDialog({
           {destructive ? (
             <Button
               type="button"
-              variant="destructive"
+              variant="danger"
               disabled={busy}
               onClick={() => dispatch({ type: 'confirm' })}
             >

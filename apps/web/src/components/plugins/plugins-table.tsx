@@ -26,7 +26,7 @@ function Permissions({ plugin }: { plugin: PluginView }) {
         Approved: {plugin.approvedPermissions === null ? 'none' : list(plugin.approvedPermissions)}
       </div>
       {plugin.approvedPermissions !== null && (diff.missing.length > 0 || diff.extra.length > 0) ? (
-        <div className="text-amber-500">Differs from the approval.</div>
+        <div className="text-warning">Differs from the approval.</div>
       ) : null}
     </div>
   );

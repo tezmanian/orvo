@@ -37,7 +37,7 @@ export function SecretField({
         <Input {...common} type="password" />
       )}
       {error ? (
-        <p id={`${id}-error`} className="text-xs text-red-300">
+        <p id={`${id}-error`} className="text-xs text-danger">
           {error}
         </p>
       ) : null}

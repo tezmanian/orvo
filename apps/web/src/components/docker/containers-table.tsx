@@ -1,4 +1,6 @@
 import { Button } from '@/components/ui/button';
+import { StatusBadge } from '@/components/ui/status-badge';
+import { Table } from '@/components/ui/table';
 import type { ContainerSummary, DockerAction } from '@/lib/api/schemas';
 import { availableActions } from '@/lib/docker/confirm-dialog';
 import {
@@ -20,8 +22,8 @@ const COLUMNS: { key: SortKey | null; label: string }[] = [
 
 const ACTION_LABELS: Record<DockerAction, string> = {
   start: 'Start',
-  stop: 'Stop',
-  restart: 'Restart',
+  stop: 'Stop…',
+  restart: 'Restart…',
 };
 
 /** Rows are plain text (container names and images are not trusted). Actions only for operator/admin. */
@@ -58,14 +60,13 @@ export function ContainersTable({
   const showActions = availableActions(role, 'running').length > 0;
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
-        <thead className="text-muted-foreground">
+      <Table>
+        <thead>
           <tr>
             {COLUMNS.map((column) => (
               <th
                 key={column.label}
                 scope="col"
-                className="py-2 pr-4 font-medium"
                 aria-sort={
                   column.key !== null && column.key === sort.key
                     ? sort.direction === 'asc'
@@ -77,7 +78,11 @@ export function ContainersTable({
                 {column.key === null ? (
                   column.label
                 ) : (
-                  <button type="button" className="font-medium" onClick={() => onSort(column.key!)}>
+                  <button
+                    type="button"
+                    className="rounded-control font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    onClick={() => onSort(column.key!)}
+                  >
                     {column.label}
                     {column.key === sort.key ? (sort.direction === 'asc' ? ' ▲' : ' ▼') : ''}
                   </button>
@@ -85,7 +90,7 @@ export function ContainersTable({
               </th>
             ))}
             {showActions ? (
-              <th scope="col" className="py-2 font-medium">
+              <th scope="col">
                 <span className="sr-only">Actions</span>
               </th>
             ) : null}
@@ -93,33 +98,35 @@ export function ContainersTable({
         </thead>
         <tbody>
           {view.rows.map((container) => (
-            <tr key={container.id} className="border-t">
-              <td className="py-2 pr-4">
+            <tr key={container.id}>
+              <td>
                 <button
                   type="button"
-                  className="font-medium underline-offset-4 hover:underline"
+                  className="rounded-control font-medium outline-none underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => onSelect(container)}
                 >
                   {container.name}
                 </button>
               </td>
-              <td className="py-2 pr-4 font-mono text-xs">{container.image}</td>
-              <td className="py-2 pr-4">
-                <span title={container.status}>{container.state}</span>
+              <td className="font-mono text-xs">{container.image}</td>
+              <td>
+                <span title={container.status}>
+                  <StatusBadge state={container.state} />
+                </span>
                 <span className="sr-only"> ({statusGroup(container.state)})</span>
               </td>
-              <td className="py-2 pr-4">{formatUptime(container, now)}</td>
-              <td className="py-2 pr-4 font-mono text-xs">
+              <td>{formatUptime(container, now)}</td>
+              <td className="font-mono text-xs">
                 {formatPorts(container.ports).join(', ') || '-'}
               </td>
               {showActions ? (
-                <td className="flex gap-2 py-2">
+                <td className="flex items-center gap-2">
                   {availableActions(role, container.state).map((action) => (
                     <Button
                       key={action}
                       type="button"
                       size="sm"
-                      variant="outline"
+                      variant={action === 'start' ? 'primary' : 'danger'}
                       onClick={() => onAction(action, container)}
                     >
                       {ACTION_LABELS[action]}
@@ -130,7 +137,7 @@ export function ContainersTable({
             </tr>
           ))}
         </tbody>
-      </table>
+      </Table>
     </div>
   );
 }
