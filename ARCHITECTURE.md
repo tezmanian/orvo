@@ -939,6 +939,26 @@ Follow-ups (not part of this change):
   log-viewer, app-shell, credentials).
 - Remove the compatibility button variants.
 
+### Dashboard
+
+The overview page (`/`) shows one `PluginSummaryCard` per enabled plugin in a
+grid (`repeat(auto-fill, minmax(300px, 1fr))`), followed by "Needs attention"
+and "Recent actions". The summary contract lives in
+`apps/web/src/lib/dashboard/summary.ts` (zod): `id`, `name`, `abbr`, `status`
+(`connected` | `warning` | `not-configured`), at most three `metrics`
+(`label`/`value`) and exactly one `link`. Summaries are foreign input: strings
+are length-limited, invalid entries are dropped, links must be relative paths
+(single leading `/`; no `//`, scheme or backslash) and everything is rendered as
+text only. A plugin without summary renders the dimmed card "Set up in
+settings" (link to `/settings/plugins`). Dimming uses the `text-faint` token,
+not opacity: `text-faint` on `surface` is 6.1:1 (>= 4.5), `warning`/`signal` on
+`surface` 9.9:1, focus ring 3:1 (enforced by `contrast.test.ts`). Until #42
+there is no summary source, so the page shows dimmed cards and empty sections.
+
+Dashboard follow-ups: add `summary` and `navigation` to `packages/plugin-sdk`
+(needs human review), real summary source (#42), recent actions from the audit
+log, Docker summary.
+
 ## Conventions
 
 - Monorepo with pnpm workspaces; Node >= 22.13; TypeScript strict.

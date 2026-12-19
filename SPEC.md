@@ -22,6 +22,8 @@ This file describes _what_ Orvo does. _How_ it is built is in
 
 1. **One place for daily operations**: see the state of all systems, start/stop
    things, read logs, open a console.
+   The overview page shows one summary card per enabled plugin, plus "Needs
+   attention" and "Recent actions".
 2. **Everything is a plugin**: Docker, Proxmox, Kubernetes, Tailscale,
    WireGuard, UniFi, ... are plugins. The core knows no vendor.
 3. **Plugins work together** through capabilities (see
