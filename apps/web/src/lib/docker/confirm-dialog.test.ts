@@ -132,6 +132,16 @@ describe('runAction', () => {
     expect(api.restart).toHaveBeenCalledWith('local', 'abc', 'secret-token');
   });
 
+  it('requests the token for exactly the container shown and acts on the same one', async () => {
+    const shown = { host: 'edge', id: 'def456', name: 'db' };
+    for (const action of ['stop', 'restart'] as const) {
+      const api = fakeApi();
+      await runAction(api, action, shown);
+      expect(api.requestConfirmation).toHaveBeenCalledExactlyOnceWith('edge', 'def456', action);
+      expect(api[action]).toHaveBeenCalledExactlyOnceWith('edge', 'def456', 'secret-token');
+    }
+  });
+
   it('does not send the action if no token can be fetched', async () => {
     const api = fakeApi();
     api.requestConfirmation.mockRejectedValue(new ApiError(403, 'forbidden'));

@@ -135,7 +135,7 @@ func TestLifecycle(t *testing.T) {
 		t.Fatalf("list = %s", out)
 	}
 
-	tok, _, err := f.confirms.Issue("u1", ActionDelete, m.ID)
+	tok, _, err := f.confirms.Issue("u1", ActionDelete, m.ID, action.Params{}.Digest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestDeleteNeedsConfirmation(t *testing.T) {
 	_, err = f.run("admin", ActionDelete, m.ID, "", "wrong")
 	wantCode(t, err, action.CodeConfirmationInvalid)
 	// A token for another target is rejected.
-	tok, _, _ := f.confirms.Issue("u1", ActionDelete, "other")
+	tok, _, _ := f.confirms.Issue("u1", ActionDelete, "other", action.Params{}.Digest())
 	_, err = f.run("admin", ActionDelete, m.ID, "", tok)
 	wantCode(t, err, action.CodeConfirmationInvalid)
 	if len(f.store.List()) != 1 {

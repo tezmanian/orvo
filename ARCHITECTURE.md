@@ -379,9 +379,9 @@ confirmationToken?}`, the only execution endpoint. Answer `{result}`.
 - `POST /actions/stream`: same envelope and checks, for streaming actions only
   (see "Streaming actions" below). Non-streaming actions are rejected here and
   streaming actions on `/actions`.
-- `POST /confirmations`: `{user, role, action, target}`. The API calls it only
+- `POST /confirmations`: `{user, role, action, target, params?}`. The API calls it only
   after the user confirmed in the UI. The action must exist, be `destructive`
-  and be allowed for the role. Answer `{token, expiresAt}`.
+  and be allowed for the role; `params` (the params of the intended action) are validated with the action schema. Answer `{token, expiresAt}`.
 
 **Check order** in `/actions` and `/actions/stream` (one shared function): envelope, action lookup, role, params, then (for
 destructive actions) the confirmation token, then the handler. The token is
@@ -389,7 +389,9 @@ consumed only after role and params passed.
 
 **Confirmation tokens.** 32 random bytes (base64url), only the SHA-256 hash is
 kept, in memory only (a restart invalidates open tokens; one executor instance).
-Bound to user + action + target, valid for 60 s, single use, at most 1024 open
+Bound to user + action + target + a SHA-256 digest of the validated params
+(canonical JSON, sorted keys, no whitespace; compared in constant time), valid
+for 60 s, single use, at most 1024 open
 tokens. Fail closed: every consume attempt removes the token, so a token
 presented with a wrong binding cannot be used afterwards. Expired, reused,
 mismatching and unknown tokens all give the same external error.

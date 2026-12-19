@@ -51,8 +51,9 @@ export class DockerService {
     actor: AuthenticatedUser,
     action: DestructiveContainerAction,
     host: string,
+    id: string,
   ): Promise<DockerConfirmation> {
-    return guard(() => this.executor.requestConfirmation(actor, action, host));
+    return guard(() => this.executor.requestConfirmation(actor, action, host, id));
   }
 
   start(actor: AuthenticatedUser, host: string, id: string): Promise<DockerContainerActionResult> {

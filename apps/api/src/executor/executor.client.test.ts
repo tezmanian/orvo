@@ -734,12 +734,12 @@ describe('ExecutorClient docker actions', () => {
     ]);
   });
 
-  it('requests a confirmation for the action and the host', async () => {
+  it('requests a confirmation bound to the action, host and container', async () => {
     const { client, seen } = await start(() => ({
       status: 200,
       body: { token: TOKEN, expiresAt: '2026-01-01T00:01:00Z' },
     }));
-    await expect(client.requestConfirmation(actor, 'stop', 'local')).resolves.toEqual({
+    await expect(client.requestConfirmation(actor, 'stop', 'local', 'aaa111')).resolves.toEqual({
       token: TOKEN,
       expiresAt: '2026-01-01T00:01:00Z',
     });
@@ -751,6 +751,7 @@ describe('ExecutorClient docker actions', () => {
           role: 'operator',
           action: 'docker.container.stop',
           target: 'local',
+          params: { id: 'aaa111' },
         },
       },
     ]);
