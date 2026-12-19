@@ -36,6 +36,9 @@ const EXPECTED_SKIPS = [
   'CredentialsController.create',
   'CredentialsController.replace',
   'CredentialsController.delete',
+  // AgentsService writes the entries itself (agent name or id, never a token).
+  'AgentsController.createToken',
+  'AgentsController.revoke',
 ];
 
 let dir: string | undefined;

@@ -57,6 +57,29 @@ export type CredentialMetadata = z.infer<typeof metadataSchema>;
 const listResultSchema = z.object({ entries: z.array(metadataSchema) });
 const deleteResultSchema = z.object({ deleted: z.literal(true) });
 const confirmationSchema = z.object({ token: z.string().min(1) });
+const agentTokenSchema = z.object({
+  name: z.string(),
+  token: z.string().min(1),
+  expiresAt: z.string().min(1),
+});
+const agentSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.enum(['active', 'revoked']),
+  enrolledAt: z.string(),
+  revokedAt: z.string().optional(),
+});
+const agentListSchema = z.object({
+  agents: z.array(agentSchema),
+  openTokens: z.number().int().nonnegative(),
+});
+const agentRevokeSchema = z.object({ revoked: z.literal(true) });
+
+/** One-time enrolment token; `token` is plaintext and must never be logged or stored. */
+export type AgentToken = z.infer<typeof agentTokenSchema>;
+export type AgentSummary = z.infer<typeof agentSchema>;
+export type AgentList = z.infer<typeof agentListSchema>;
+
 const errorSchema = z.object({ error: z.object({ code: z.string() }) });
 
 const dockerHostListSchema = z.object({ hosts: z.array(z.object({ name: z.string() })) });
@@ -332,6 +355,37 @@ export class ExecutorClient implements OnModuleDestroy {
     );
     const result = await this.runAction(actor, action, id, undefined, confirmation.token);
     parseResult(deleteResultSchema, result);
+  }
+
+  /** Creates a one-time enrolment token (15 minutes). The plaintext token is returned once. */
+  async createAgentToken(actor: ExecutorActor, name: string): Promise<AgentToken> {
+    const result = await this.runAction(actor, 'agents.token.create', 'all', { name });
+    return parseResult(agentTokenSchema, result);
+  }
+
+  /** Registered agents and the number of open enrolment tokens. */
+  async listAgents(actor: ExecutorActor): Promise<AgentList> {
+    const result = await this.runAction(actor, 'agents.agent.list', 'all');
+    return parseResult(agentListSchema, result);
+  }
+
+  /**
+   * Revokes an agent. Destructive: a confirmation token is requested first;
+   * the caller must already have the user's explicit confirmation.
+   */
+  async revokeAgent(actor: ExecutorActor, id: string): Promise<void> {
+    const action = 'agents.agent.revoke';
+    const confirmation = parseResult(
+      confirmationSchema,
+      await this.postJson('/confirmations', {
+        user: actor.id,
+        role: actor.role,
+        action,
+        target: id,
+      }),
+    );
+    const result = await this.runAction(actor, action, id, undefined, confirmation.token);
+    parseResult(agentRevokeSchema, result);
   }
 
   /** Names of the Docker endpoints configured in the executor (no connection details). */

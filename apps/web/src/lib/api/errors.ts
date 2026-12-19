@@ -144,3 +144,25 @@ export function describeDockerError(error: unknown): string {
   }
   return describeError(error);
 }
+
+const AGENT_STATUS_MESSAGES: Record<number, string> = {
+  400: 'The request was invalid.',
+  403: 'You are not allowed to manage agents.',
+  404: 'The agent no longer exists. Reload the list.',
+  409: 'The confirmation is missing, expired or already used. Try again.',
+  502: 'The executor could not process the request. Try again.',
+  504: 'The executor did not answer in time. Reload the list to check the result.',
+};
+
+/** Fixed texts for the agent endpoints; never echoes request data or server messages. */
+export function describeAgentError(error: unknown): string {
+  if (
+    error instanceof ApiError &&
+    !(error instanceof RateLimitedError) &&
+    !(error instanceof UnauthenticatedError)
+  ) {
+    const message = AGENT_STATUS_MESSAGES[error.status];
+    if (message !== undefined) return message;
+  }
+  return describeError(error);
+}
