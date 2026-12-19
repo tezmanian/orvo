@@ -1,12 +1,14 @@
 package unifi
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -72,6 +74,14 @@ func loginSecrets() *fakeSecrets {
 	return newSecrets().set(testCredID, credstore.TypeUnifiLogin, fmt.Sprintf(`{"username":%q,"password":%q}`, testUser, testPassword))
 }
 
+// restartRecord is one authorised restart POST the fake accepted.
+type restartRecord struct {
+	Path   string
+	Body   string
+	CSRF   string
+	APIKey string
+}
+
 // fakeController is a TLS UniFi controller. It records every request so tests
 // can prove which methods and paths arrive.
 type fakeController struct {
@@ -85,6 +95,7 @@ type fakeController struct {
 	apiKeys  []string // X-API-KEY values seen
 	logins   int
 	session  string // valid session cookie value ("" = none)
+	restarts []restartRecord
 	override http.HandlerFunc
 }
 
@@ -140,6 +151,10 @@ func (f *fakeController) serve(w http.ResponseWriter, r *http.Request) {
 
 func (f *fakeController) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
+		if strings.HasSuffix(r.URL.Path, "/cmd/devmgr") {
+			f.handleRestart(w, r)
+			return
+		}
 		f.handleLogin(w, r)
 		return
 	}
@@ -191,6 +206,50 @@ func (f *fakeController) authorised(r *http.Request) bool {
 		return false
 	}
 	return r.Header.Get("X-CSRF-Token") == "csrf-"+f.session
+}
+
+// restartCount is the number of restart POSTs the fake accepted.
+func (f *fakeController) restartCount() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.restarts)
+}
+
+func (f *fakeController) restartRecords() []restartRecord {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]restartRecord(nil), f.restarts...)
+}
+
+// handleRestart accepts POST <prefix>/api/s/{site}/cmd/devmgr with the fixed
+// body {"cmd":"restart","mac":"..."} after the same authentication as reads.
+func (f *fakeController) handleRestart(w http.ResponseWriter, r *http.Request) {
+	if !f.authorised(r) {
+		http.Error(w, "unauthorised", http.StatusUnauthorized)
+		return
+	}
+	p := strings.TrimPrefix(r.URL.Path, f.prefix)
+	if f.variant == VariantUniFiOS && p == r.URL.Path {
+		http.NotFound(w, r)
+		return
+	}
+	if !strings.HasPrefix(p, "/api/s/") || strings.Count(p, "/") != 5 || r.Header.Get("Content-Type") != "application/json" {
+		http.NotFound(w, r)
+		return
+	}
+	raw, _ := io.ReadAll(io.LimitReader(r.Body, 4096))
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	var in struct{ Cmd, MAC string }
+	if dec.Decode(&in) != nil || in.Cmd != "restart" || in.MAC == "" {
+		http.Error(w, "bad body", http.StatusBadRequest)
+		return
+	}
+	f.mu.Lock()
+	f.restarts = append(f.restarts, restartRecord{Path: r.URL.Path, Body: string(raw), CSRF: r.Header.Get("X-CSRF-Token"), APIKey: r.Header.Get("X-API-KEY")})
+	f.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_, _ = w.Write([]byte(`{"meta":{"rc":"ok"},"data":[]}`))
 }
 
 func (f *fakeController) handleLogin(w http.ResponseWriter, r *http.Request) {

@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -53,8 +54,9 @@ var (
 
 // Client is a UniFi Network client for one controller. It has no generic
 // request method: reads go through get (GET only, fixed paths built from the
-// variant prefix); the only other request is the login POST of the
-// username/password fallback, sent to one fixed path with a fixed body shape.
+// variant prefix). The only POSTs are the login of the username/password
+// fallback and the device restart, each sent to one fixed path with a fixed
+// body struct.
 type Client struct {
 	name    string
 	base    string
@@ -312,10 +314,18 @@ func upstreamErr(reason string) *action.Error {
 	return &action.Error{Code: action.CodeUpstreamError, Message: "unifi controller returned an error", Reason: reason}
 }
 
-// get is the only read function of the package. It sends a GET request to a
-// fixed path, authenticates, applies timeout and size limit, checks the
-// content type and maps every failure to an action error without secrets.
+// get is the only read function of the package: a GET request to a fixed path.
 func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
+	return c.send(ctx, http.MethodGet, path, nil)
+}
+
+// send is the shared request path of get and RestartDevice. It is not
+// exported and callers pass fixed paths and fixed body structs only. It
+// authenticates, applies timeout and size limit, checks the content type and
+// maps every failure to an action error without secrets. A 401 with cookie
+// login triggers exactly one re-login and retry (the controller rejected the
+// request before executing it); a timeout is never retried.
+func (c *Client) send(ctx context.Context, method, path string, payload []byte) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -331,7 +341,7 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
 				return nil, err
 			}
 		}
-		status, ctype, body, err := c.doGet(ctx, path, cred)
+		status, ctype, body, err := c.doRequest(ctx, method, path, payload, cred)
 		if err != nil {
 			return nil, err
 		}
@@ -355,12 +365,19 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
 	}
 }
 
-func (c *Client) doGet(ctx context.Context, path string, cred credential) (int, string, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+func (c *Client) doRequest(ctx context.Context, method, path string, payload []byte, cred credential) (int, string, []byte, error) {
+	var rd io.Reader
+	if payload != nil {
+		rd = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, rd)
 	if err != nil {
 		return 0, "", nil, &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "build request failed"}
 	}
 	req.Header.Set("Accept", "application/json")
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	if cred.APIKey != "" {
 		req.Header.Set("X-API-KEY", cred.APIKey)
 	} else if t := c.csrfToken(); t != "" {
@@ -412,8 +429,9 @@ func (c *Client) invalidate(gen int) {
 	}
 }
 
-// login is the only non-GET request of the package: a POST to the fixed login
-// path of the variant with a fixed body shape. The caller holds c.mu.
+// login is one of two non-GET requests of the package (the other is the
+// restart in RestartDevice): a POST to the fixed login path of the variant
+// with a fixed body shape. The caller holds c.mu.
 func (c *Client) login(ctx context.Context, cred credential) error {
 	payload, err := json.Marshal(struct {
 		Username string `json:"username"`
@@ -491,4 +509,53 @@ func mapTransportError(ctx context.Context, err error) *action.Error {
 
 func unavailable(reason string) *action.Error {
 	return &action.Error{Code: action.CodeUpstreamUnavailable, Message: "unifi controller unreachable", Reason: reason}
+}
+
+// macRE is the canonical MAC form: six lowercase hex pairs separated by ':'.
+var macRE = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
+
+// macCandidateRE is the accepted input form of checkMAC (either case).
+var macCandidateRE = regexp.MustCompile(`^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$`)
+
+// checkMAC validates a device MAC strictly (no whitespace, no other
+// separators, no path, query or JSON characters) and returns it in lower case.
+func checkMAC(mac string) (string, error) {
+	if !macCandidateRE.MatchString(mac) {
+		return "", &action.Error{Code: action.CodeInvalidParams, Message: "invalid mac", Reason: "mac does not match the allowed pattern"}
+	}
+	return strings.ToLower(mac), nil
+}
+
+// restartBody is the fixed body of the restart request. There is no field
+// for any other controller command.
+type restartBody struct {
+	Cmd string `json:"cmd"`
+	MAC string `json:"mac"`
+}
+
+// RestartDevice restarts one device of a site ("" means "default") with
+// exactly one POST to the fixed path <prefix>/api/s/{site}/cmd/devmgr. The
+// request is not repeated after a timeout (it is unknown whether the device
+// restarted); the only retry is the re-login after a 401.
+func (c *Client) RestartDevice(ctx context.Context, site, mac string) error {
+	site, err := checkSite(site)
+	if err != nil {
+		return err
+	}
+	mac, err = checkMAC(mac)
+	if err != nil {
+		return err
+	}
+	payload, merr := json.Marshal(restartBody{Cmd: "restart", MAC: mac})
+	if merr != nil {
+		return &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "encode body failed"}
+	}
+	body, err := c.send(ctx, http.MethodPost, c.prefix+"/api/s/"+url.PathEscape(site)+"/cmd/devmgr", payload)
+	if err != nil {
+		return err
+	}
+	if _, derr := decodeData[json.RawMessage](body); derr != nil {
+		return badResponse(derr)
+	}
+	return nil
 }

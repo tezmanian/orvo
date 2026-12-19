@@ -134,19 +134,25 @@ func TestUnknownEndpointAndInvalidParams(t *testing.T) {
 	}
 }
 
-func TestActionsAreReadOnly(t *testing.T) {
+func TestOnlyRestartIsDestructive(t *testing.T) {
 	reg := action.NewRegistry()
 	if err := registerClients(reg, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range reg.Names() {
 		spec, _ := reg.Lookup(name)
+		if name == ActionDeviceRestart {
+			if !spec.Destructive || spec.MinRole != action.RoleOperator {
+				t.Errorf("%s: destructive=%v minRole=%s", name, spec.Destructive, spec.MinRole)
+			}
+			continue
+		}
 		if spec.Destructive || spec.MinRole != action.RoleViewer {
 			t.Errorf("%s: destructive=%v minRole=%s", name, spec.Destructive, spec.MinRole)
 		}
 	}
-	if got := len(reg.Names()); got != 3 {
-		t.Errorf("registered %d actions, want 3", got)
+	if got := len(reg.Names()); got != 4 {
+		t.Errorf("registered %d actions, want 4", got)
 	}
 }
 

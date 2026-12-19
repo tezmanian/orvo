@@ -51,6 +51,15 @@ type DeviceList struct {
 	Truncated bool     `json:"truncated,omitempty"`
 }
 
+// DeviceRestartResult is the result of unifi.device.restart. The controller
+// accepted the command; the device is restarting.
+type DeviceRestartResult struct {
+	Site   string `json:"site"`
+	MAC    string `json:"mac"`
+	Action string `json:"action"`
+	State  string `json:"state"`
+}
+
 // Connection kinds of a client.
 const (
 	ConnectionWired    = "wired"
