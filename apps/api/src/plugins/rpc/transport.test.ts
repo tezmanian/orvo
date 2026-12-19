@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FakeChannel, FakeTime } from '../test-support.js';
 import { PROTOCOL_VERSION } from './protocol.js';
-import { type RpcError, RpcTransport, performHandshake } from './transport.js';
+import { type RpcError, RpcHandlerError, RpcTransport, performHandshake } from './transport.js';
 
 function setup(max = 1024) {
   const time = new FakeTime();
@@ -150,7 +150,7 @@ describe('performHandshake', () => {
     ],
     [
       'wrong manifest version',
-      { protocolVersion: 1, manifestVersion: 2, pluginId: 'fake-provider' },
+      { protocolVersion: PROTOCOL_VERSION, manifestVersion: 2, pluginId: 'fake-provider' },
     ],
     ['wrong plugin id', { protocolVersion: 1, manifestVersion: 1, pluginId: 'other' }],
     ['malformed answer', { hello: true }],
@@ -165,5 +165,58 @@ describe('performHandshake', () => {
       performHandshake(transport, { id: 'x', manifestVersion: 7 } as never),
     ).rejects.toMatchObject({ kind: 'handshake_failed' });
     expect(channel.sent).toHaveLength(0);
+  });
+});
+
+describe('requests from the plugin', () => {
+  const ask = (channel: FakeChannel, method: string, params: unknown = {}): void =>
+    channel.fromPlugin(line({ jsonrpc: '2.0', id: 'p1', method, params }));
+  const answer = (
+    c: FakeChannel,
+  ): { result?: unknown; error?: { code: number; message: string } } =>
+    JSON.parse(c.sent[c.sent.length - 1] as string);
+  const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  it('answers METHOD_NOT_FOUND without a handler', () => {
+    const { channel } = setup();
+    ask(channel, 'core.executor.invoke');
+    expect(answer(channel).error?.code).toBe(-32601);
+  });
+
+  it('hands plugin methods to the handler and sends its result', async () => {
+    const { channel, transport } = setup();
+    const seen: unknown[] = [];
+    transport.setRequestHandler((method, params) => {
+      seen.push([method, params]);
+      return Promise.resolve({ ok: 1 });
+    });
+    ask(channel, 'core.executor.invoke', { a: 1 });
+    await tick();
+    expect(seen).toEqual([['core.executor.invoke', { a: 1 }]]);
+    expect(answer(channel)).toMatchObject({ id: 'p1', result: { ok: 1 } });
+  });
+
+  it('keeps unknown methods at METHOD_NOT_FOUND even with a handler', async () => {
+    const { channel, transport } = setup();
+    transport.setRequestHandler(() => Promise.resolve({}));
+    for (const method of ['core.health', 'exec', 'plugin.invoke']) {
+      ask(channel, method);
+      await tick();
+      expect(answer(channel).error?.code, method).toBe(-32601);
+    }
+  });
+
+  it('maps handler errors to fixed error answers without internals', async () => {
+    const { channel, transport } = setup();
+    transport.setRequestHandler(() => Promise.reject(new Error('secret internal detail')));
+    ask(channel, 'core.executor.invoke');
+    await tick();
+    expect(answer(channel).error).toEqual({ code: -32603, message: 'Internal error' });
+    transport.setRequestHandler(() =>
+      Promise.reject(new RpcHandlerError(-32001, 'permission_denied')),
+    );
+    ask(channel, 'core.executor.invoke');
+    await tick();
+    expect(answer(channel).error).toEqual({ code: -32001, message: 'permission_denied' });
   });
 });

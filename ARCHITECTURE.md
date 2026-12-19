@@ -718,8 +718,7 @@ path or action pass-through and no credential in the web app.
 ## Plugin host: catalog and approval
 
 `apps/api/src/plugins` (ADR 0003). This part only knows which plugins
-exist and whether the admin allowed them; it starts no process and builds no
-capability registry yet.
+exist and whether the admin allowed them; it starts no process (see below).
 
 - **Discovery** (`PluginCatalogService`): on start-up and on `POST /api/plugins/rescan`
   every directory below the plugin base directory (`ORVO_PLUGINS_DIR`, default
@@ -756,7 +755,7 @@ capability registry yet.
 `apps/api/src/plugins` (ADR 0003). Enabled plugins with a
 current approval run as own child processes; the core supervises them and a
 crashing plugin never affects the core. The capability registry and action
-calls come in later parts.
+calls are described in the next section.
 
 - **Process model** (`plugin-process.ts`): `PluginSpawner` starts
   `process.execPath <pluginDir>/dist/index.js` with `shell: false`, a fixed
@@ -772,13 +771,14 @@ calls come in later parts.
   characters is ever logged. Every child stream has an `error` handler.
 - **Protocol** (`rpc/protocol.ts`, `rpc/transport.ts`): JSON-RPC 2.0, one message
   per line. Methods the core calls: `core.handshake`, `core.health`,
-  `core.shutdown`; nothing else exists (no command or HTTP method), requests
-  from the plugin get `-32601`. Messages are limited to 64 KiB (enforced while
+  `core.shutdown`, `plugin.invoke`; the only method a plugin may call is
+  `core.executor.invoke` (see below). Nothing else exists (no command or HTTP
+  method), everything else from the plugin gets `-32601`. Messages are limited to 64 KiB (enforced while
   buffering) and validated with zod; oversized, non-JSON or schema-violating
   input closes the connection and counts as a failure. Requests time out via
   the injected scheduler.
 - **Handshake**: first exchange; the plugin must answer with the same protocol
-  version (`1`), a supported `manifestVersion` (current and current - 1) equal to
+  version (`2`), a supported `manifestVersion` (current and current - 1) equal to
   its manifest, and its plugin id. Anything else fails the start.
 - **Supervision** (`PluginSupervisorService`): spawn, handshake, health polling
   (every 10 s, 5 s timeout, two consecutive misses cause a restart), restart
@@ -798,10 +798,74 @@ calls come in later parts.
   `plugin.stop`, `plugin.failure` (kind, attempt, exit code or signal),
   `plugin.restart`, `plugin.failed`. A failed audit write is logged and does not
   stop the supervisor (fail open).
+- **Status events**: `onStatusChange` fires after every status change; the
+  supervisor also offers `invoke(id, params, timeout)`, which only works in
+  status `running` (`plugin_unavailable` otherwise).
 - **Limitation: no sandbox.** Plugin processes run as the core's user. Apart from
   the clean environment and the missing credentials there is no network, file
   system or syscall isolation yet; a malicious approved plugin can read what the
   core user can read. Approval by the admin is the only barrier for now.
+
+## Plugin host: capability registry and action calls
+
+`apps/api/src/plugins` (ADR 0003, ADR 0002/0009/0012). The ADR is unchanged;
+this section specifies the two protocol methods added in protocol version 2
+(the handshake rejects every other version).
+
+- **Registry** (`CapabilityRegistryService`): built from the catalog (enabled,
+  approval equal to the requested permissions, valid manifest) and rebuilt after
+  every catalog change (approve, enable, disable, rescan). The runtime status is
+  read live from the supervisor, so a crash, failure or disable takes effect at
+  once; status changes also notify registry listeners. It never talks to a plugin
+  process. Per action the manifest's input schema is turned into a strict zod
+  validator (unknown fields rejected, size limits, defaults filled in, no
+  `secret` type); if a schema cannot be validated the action is dropped at build
+  time instead of passing input through.
+- **Availability rule**: an action is offered for a resource kind only if the
+  plugin itself is enabled and running, the kind is one of its `targets`, and
+  every capability in the action's `requires` is provided for that kind by a
+  plugin that is enabled and running (it may be the plugin itself). Example:
+  B's action needing `container.exec` disappears when A is disabled, crashed or
+  `failed` and returns after A runs again. Order: plugin id, then manifest order.
+- **Routes** (all under `/api`): `GET /plugin-registry/plugins` (viewer: enabled
+  plugins, name, version, runtime status, navigation entries; no paths or
+  error details - the admin catalog `GET /plugins` stays admin-only),
+  `GET /resources/:kind/:id/actions` (viewer), `POST /resources/:kind/:id/actions/:action`
+  (operator, CSRF). Body `{ confirm?: boolean, input?: object }`, strict. Path
+  parameters are validated (identifier / opaque id up to 100 characters). There is no
+  route that takes a command or a URL.
+- **Invoke order** (`PluginActionsService`), each failure is an audit entry:
+  role at least operator (403) -> action exists and is available for the kind
+  (404 `action_not_found`) -> body and input valid (400) -> destructive needs
+  `confirm: true` (409 `confirmation_required`) -> the approval is re-read
+  and still includes `executor.invoke` for plugins that requested it (403
+  `permission_denied`) -> `plugin.invoke` (503 `plugin_unavailable`, 502
+  `plugin_error`, 504 `plugin_timeout`; 30 s). Plugin text is never passed on.
+- **`plugin.invoke`** (core -> plugin): `{ invokeId, action, resourceKind,
+resourceId, input }` -> `{ data? }` (result at most 32 KiB). `invokeId` is the
+  correlation id of this user call.
+- **`core.executor.invoke`** (plugin -> core, `ExecutorBroker`): `{ invokeId,
+action, host, args }` with `action` from the fixed list
+  `docker.container.{list,inspect,start,stop,restart}`; strict schema. The core
+  accepts it only while the user invoke named by `invokeId` of the same plugin is in
+  flight; the actor (user id, role) always comes from that invoke, never from the
+  plugin. The plugin needs the approved permission `executor.invoke`. Scope: a
+  resource of kind `docker.container` has the id `<host>:<container>`; writes may
+  only target that container, list/inspect only its host; anything else is
+  `permission_denied`. `stop` and `restart` only if the invoked action is
+  `destructive` and the user sent `confirm: true`; the core fetches the
+  confirmation token and calls the executor, the token never reaches the plugin.
+  At most 10 calls per invoke, none after its 30 s deadline. Executor errors are
+  mapped to `executor_error:<code>` (fixed codes, no executor text). All calls go
+  through `ExecutorClient`; the plugin holds no credentials (ADR 0002).
+  `container.exec` is a capability only and has no executor action.
+- **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
+  target = plugin id, details: action id, resource kind/id, result or rejection
+  reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`
+  for every broker write and every broker refusal (executor action, host,
+  container id, reason). The invoke route uses `@SkipAudit` because the
+  service writes these entries itself. Input values are never audited. A failed audit write is
+  logged and does not fail the call (fail open, ADR 0012).
 
 ## Conventions
 

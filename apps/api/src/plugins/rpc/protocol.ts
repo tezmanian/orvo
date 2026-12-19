@@ -1,8 +1,12 @@
 import { CURRENT_MANIFEST_VERSION } from '@orvo/plugin-sdk';
 import { z } from 'zod';
 
-/** Core <-> plugin protocol version (ADR 0003). Bumped on incompatible changes. */
-export const PROTOCOL_VERSION = 1;
+/**
+ * Core <-> plugin protocol version (ADR 0003). Bumped on incompatible changes.
+ * Version 2 adds `plugin.invoke` (core -> plugin) and `core.executor.invoke`
+ * (plugin -> core); the handshake rejects every other version.
+ */
+export const PROTOCOL_VERSION = 2;
 
 /** Upper bound for one JSON-RPC message (one line), in bytes. */
 export const MAX_MESSAGE_BYTES = 64 * 1024;
@@ -16,10 +20,27 @@ export const SUPPORTED_MANIFEST_VERSIONS: readonly number[] = [
 /**
  * The complete list of methods the core calls on a plugin. There is no method
  * that runs arbitrary commands or HTTP requests; anything else is answered
- * with `METHOD_NOT_FOUND`. Plugins call no core method in this protocol version.
+ * with `METHOD_NOT_FOUND`.
  */
-export const CORE_METHODS = ['core.handshake', 'core.health', 'core.shutdown'] as const;
+export const CORE_METHODS = [
+  'core.handshake',
+  'core.health',
+  'core.shutdown',
+  'plugin.invoke',
+] as const;
 export type CoreMethod = (typeof CORE_METHODS)[number];
+
+/**
+ * The complete list of methods a plugin may call on the core. Only valid while
+ * a user-triggered `plugin.invoke` of that plugin is in flight (see
+ * executor-broker.ts); everything else is answered with `METHOD_NOT_FOUND`.
+ */
+export const PLUGIN_METHODS = ['core.executor.invoke'] as const;
+export type PluginMethod = (typeof PLUGIN_METHODS)[number];
+
+export function isPluginMethod(method: string): method is PluginMethod {
+  return (PLUGIN_METHODS as readonly string[]).includes(method);
+}
 
 export const ERROR_CODES = {
   PARSE_ERROR: -32700,
@@ -112,3 +133,69 @@ export type HandshakeResult = z.infer<typeof handshakeResultSchema>;
 
 /** `core.health` result. */
 export const healthResultSchema = z.object({ status: z.literal('ok') }).strict();
+
+/** Upper bounds that keep one invoke message well below `MAX_MESSAGE_BYTES`. */
+export const MAX_INVOKE_INPUT_BYTES = 16 * 1024;
+export const MAX_INVOKE_RESULT_BYTES = 32 * 1024;
+
+const invokeIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9-]+$/);
+const identifierPattern = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/;
+/** Opaque, validated resource id (for Docker: `<host>:<container>`). */
+export const resourceIdSchema = z
+  .string()
+  .min(1)
+  .max(100)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/, 'invalid resource id');
+
+/** `plugin.invoke` params the core sends; `invokeId` is the correlation id of this call. */
+export const invokeParamsSchema = z
+  .object({
+    invokeId: invokeIdSchema,
+    action: z.string().min(1).max(64).regex(identifierPattern),
+    resourceKind: z.string().min(1).max(64).regex(identifierPattern),
+    resourceId: resourceIdSchema,
+    input: z.record(z.string().max(64), z.unknown()),
+  })
+  .strict();
+export type InvokeParams = z.infer<typeof invokeParamsSchema>;
+
+/** `plugin.invoke` result: free-form data for the UI, size-limited. */
+export const invokeResultSchema = z
+  .object({ data: z.record(z.string().max(64), z.unknown()).optional() })
+  .strict()
+  .refine((value) => JSON.stringify(value).length <= MAX_INVOKE_RESULT_BYTES, 'result too large');
+export type InvokeResult = z.infer<typeof invokeResultSchema>;
+
+/** The fixed executor actions a plugin may ask for. No generic action, no arbitrary request. */
+export const EXECUTOR_ACTIONS = [
+  'docker.container.list',
+  'docker.container.inspect',
+  'docker.container.start',
+  'docker.container.stop',
+  'docker.container.restart',
+] as const;
+export type ExecutorAction = (typeof EXECUTOR_ACTIONS)[number];
+
+const hostPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const containerPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+
+/**
+ * `core.executor.invoke` params. The plugin never names a user or a plugin:
+ * the actor comes from the invoke context, the plugin from the connection.
+ */
+export const executorInvokeParamsSchema = z
+  .object({
+    invokeId: invokeIdSchema,
+    action: z.enum(EXECUTOR_ACTIONS),
+    host: z.string().regex(hostPattern),
+    args: z
+      .object({ id: z.string().regex(containerPattern).optional(), all: z.boolean().optional() })
+      .strict()
+      .default({}),
+  })
+  .strict();
+export type ExecutorInvokeParams = z.infer<typeof executorInvokeParamsSchema>;

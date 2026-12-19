@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { AuditHarness, type TestUser } from '../audit/test-support.js';
+import { ExecutorClient } from '../executor/executor.client.js';
 import { PLUGIN_SPAWNER } from './plugin-process.js';
 import { PluginsModule } from './plugins.module.js';
-import { consumerManifest, FakeSpawner, PluginFixture, providerManifest } from './test-support.js';
+import {
+  consumerManifest,
+  FakeSpawner,
+  mockExecutor,
+  PluginFixture,
+  providerManifest,
+} from './test-support.js';
 
 let fixture: PluginFixture;
 let h: AuditHarness;
@@ -14,7 +21,13 @@ async function start(): Promise<void> {
     imports: [PluginsModule],
     env: { ORVO_PLUGINS_DIR: fixture.pluginsDir },
     // Fake processes: no real child process is ever started.
-    configure: (builder) => builder.overrideProvider(PLUGIN_SPAWNER).useValue(spawner),
+    configure: (builder) =>
+      builder
+        .overrideProvider(PLUGIN_SPAWNER)
+        .useValue(spawner)
+        // No real executor connection (needs certificates); calls are mocked.
+        .overrideProvider(ExecutorClient)
+        .useValue(mockExecutor()),
   });
   admin = await h.user('admin');
 }
@@ -258,5 +271,144 @@ describe('workflow', () => {
     expect(
       (await h.send('POST', '/api/plugins/provider/enable', { as: admin, body: {} })).status,
     ).toBe(409);
+  });
+});
+
+describe('plugin registry and actions', () => {
+  beforeEach(start);
+
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
+  const post = (as: TestUser, path: string, body: unknown, csrf = true) =>
+    h.send('POST', path, { as, body, csrf });
+
+  async function enableBoth(): Promise<void> {
+    for (const [id, permissions] of [
+      ['provider', ['resources.read']],
+      ['consumer', ['executor.invoke', 'resources.read']],
+    ] as const) {
+      await h.send('POST', `/api/plugins/${id}/approve`, { as: admin, body: { permissions } });
+      await h.send('POST', `/api/plugins/${id}/enable`, { as: admin, body: {} });
+    }
+    await flush();
+  }
+
+  const actionsPath = '/api/resources/fake.box/box1/actions';
+
+  it('lets every signed-in role read the registry; the admin catalog stays admin-only', async () => {
+    await enableBoth();
+    const users = { viewer: await h.user('viewer'), operator: await h.user('operator'), admin };
+    for (const role of ['viewer', 'operator', 'admin'] as const) {
+      const user = users[role];
+      const registry = await h.send('GET', '/api/plugin-registry/plugins', { as: user });
+      expect(registry.status, role).toBe(200);
+      expect(registry.body.plugins).toEqual([
+        {
+          id: 'consumer',
+          name: 'Fake consumer',
+          version: '0.1.0',
+          runtime: 'running',
+          navigation: [{ id: 'boxes', label: 'Boxes', icon: 'box', view: 'boxes' }],
+        },
+        expect.objectContaining({ id: 'provider', runtime: 'running' }),
+      ]);
+      expect(JSON.stringify(registry.body)).not.toContain(fixture.root);
+      expect((await h.send('GET', actionsPath, { as: user })).status, role).toBe(200);
+      expect((await h.send('GET', '/api/plugins', { as: user })).status, role).toBe(
+        role === 'admin' ? 200 : 403,
+      );
+    }
+    expect((await h.send('GET', '/api/plugin-registry/plugins')).status).toBe(401);
+    expect((await h.send('GET', actionsPath)).status).toBe(401);
+  });
+
+  it('lists the actions only while the provider runs', async () => {
+    const viewer = await h.user('viewer');
+    expect((await h.send('GET', actionsPath, { as: viewer })).body.actions).toEqual([]);
+    await enableBoth();
+    const list = (await h.send('GET', actionsPath, { as: viewer })).body.actions;
+    expect(list.map((a: { id: string }) => a.id)).toEqual(['inspect', 'wipe', 'always']);
+    await h.send('POST', '/api/plugins/provider/disable', { as: admin, body: {} });
+    await flush();
+    expect(
+      (await h.send('GET', actionsPath, { as: viewer })).body.actions.map(
+        (a: { id: string }) => a.id,
+      ),
+    ).toEqual(['always']);
+  });
+
+  it('allows invoke for operator and admin, not for viewer, and audits once per call', async () => {
+    await enableBoth();
+    const path = `${actionsPath}/inspect`;
+    const body = { input: { note: 'hello' } };
+    const viewer = await h.user('viewer');
+    const users = { operator: await h.user('operator'), admin };
+    expect((await post(viewer, path, body)).status).toBe(403);
+    for (const role of ['operator', 'admin'] as const) {
+      const user = users[role];
+      const res = await post(user, path, body);
+      expect([res.status, res.body], role).toEqual([200, { data: { ok: true } }]);
+    }
+    const { items } = await h.audit.query({ action: 'plugin.action_invoke', limit: 10, offset: 0 });
+    expect(items).toHaveLength(2); // the viewer was stopped by the role guard, the interceptor adds nothing
+    expect(items.every((e) => e.outcome === 'success' && e.targetId === 'consumer')).toBe(true);
+    expect(JSON.stringify(items)).not.toContain('hello');
+  });
+
+  it('needs a CSRF token and a session for invoke', async () => {
+    await enableBoth();
+    const operator = await h.user('operator');
+    const path = `${actionsPath}/always`;
+    expect([(await post(operator, path, {}, false)).body.code]).toEqual(['csrf_rejected']);
+    expect((await h.send('POST', path, { body: {} })).status).toBe(401);
+  });
+
+  it('answers 409 for destructive without confirmation and 200 with it', async () => {
+    await enableBoth();
+    const operator = await h.user('operator');
+    const path = `${actionsPath}/wipe`;
+    const refused = await post(operator, path, {});
+    expect([refused.status, refused.body.code]).toEqual([409, 'confirmation_required']);
+    expect((await post(operator, path, { confirm: true })).status).toBe(200);
+  });
+
+  it('validates path parameters, body and input', async () => {
+    await enableBoth();
+    const operator = await h.user('operator');
+    const ok = `${actionsPath}/inspect`;
+    for (const body of [{ extra: 1 }, { confirm: 'yes' }, { input: [] }]) {
+      expect((await post(operator, ok, body)).body.code, JSON.stringify(body)).toBe(
+        'invalid_request',
+      );
+    }
+    const bad = await post(operator, ok, { input: { note: 7 } });
+    expect([bad.status, bad.body.code, bad.body.issues]).toEqual([
+      400,
+      'invalid_input',
+      [{ path: 'note', rule: 'invalid_type' }],
+    ]);
+    expect(JSON.stringify(bad.body)).not.toContain('7');
+    for (const path of [
+      '/api/resources/BAD%20KIND/box1/actions',
+      '/api/resources/fake.box/..%2Fx/actions',
+      `/api/resources/fake.box/${'a'.repeat(101)}/actions`,
+    ]) {
+      expect((await h.send('GET', path, { as: operator })).status, path).toBe(400);
+    }
+    expect((await post(operator, '/api/resources/fake.box/box1/actions/BAD!', {})).status).toBe(
+      400,
+    );
+    expect((await post(operator, `${actionsPath}/unknown`, {})).status).toBe(404);
+  });
+
+  it('has no route that runs arbitrary commands or requests', async () => {
+    await enableBoth();
+    const operator = await h.user('operator');
+    for (const path of [
+      '/api/exec',
+      '/api/plugins/consumer/exec',
+      '/api/resources/fake.box/box1/exec',
+    ]) {
+      expect((await post(operator, path, { command: 'id' })).status, path).toBe(404);
+    }
   });
 });
