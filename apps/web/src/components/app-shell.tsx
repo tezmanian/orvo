@@ -4,6 +4,7 @@ import { usePathname } from 'next/navigation';
 import { useEffect, useState, type ReactNode } from 'react';
 import { AppSidebar } from '@/components/app-sidebar';
 import { Topbar } from '@/components/topbar';
+import { Logo } from '@/components/brand/logo';
 import { cn } from '@/lib/utils';
 import type { NavItem } from '@/lib/navigation';
 
@@ -37,24 +38,26 @@ export function AppShell({
     <div className="flex min-h-screen">
       <a
         href="#main"
-        className="sr-only z-50 rounded-md bg-primary px-3 py-2 text-primary-foreground focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
+        className="sr-only z-50 rounded-md bg-signal px-3 py-2 text-signal-ink focus:not-sr-only focus:fixed focus:top-2 focus:left-2"
       >
         Skip to content
       </a>
       <aside
         id="app-navigation"
         className={cn(
-          'w-60 shrink-0 flex-col gap-6 border-r border-border bg-sidebar p-4 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 max-md:shadow-xl md:flex',
+          'w-60 shrink-0 flex-col gap-6 border-r border-line bg-sidebar p-4 max-md:fixed max-md:inset-y-0 max-md:left-0 max-md:z-40 md:flex',
           open ? 'flex' : 'hidden',
         )}
       >
-        <div className="px-3 text-lg font-semibold">Orvo</div>
+        <div className="px-3">
+          <Logo />
+        </div>
         <AppSidebar items={navigation} onNavigate={() => setOpen(false)} />
       </aside>
       {open ? (
         <div
           aria-hidden="true"
-          className="fixed inset-0 z-30 bg-black/50 md:hidden"
+          className="fixed inset-0 z-30 bg-backdrop md:hidden"
           onClick={() => setOpen(false)}
         />
       ) : null}

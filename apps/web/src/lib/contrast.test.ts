@@ -46,6 +46,13 @@ describe('design token contrast (WCAG 2.x)', () => {
     });
   }
 
+  // Active sidebar item and hovered controls: text on the `accent` (line) fill.
+  for (const fg of ['text', 'text-muted']) {
+    it(`${fg} on line (sidebar active/hover) >= 4.5:1`, () => {
+      expect(contrast(token(fg), token('line'))).toBeGreaterThanOrEqual(4.5);
+    });
+  }
+
   it('focus ring (signal) on ground >= 3:1', () => {
     expect(contrast(token('signal'), token('ground'))).toBeGreaterThanOrEqual(3);
   });

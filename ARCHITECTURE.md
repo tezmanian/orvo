@@ -44,9 +44,14 @@ reasoning are in [docs/decisions](docs/decisions).
   `GET /api/auth/me` from the server components (`(app)/layout.tsx`, login and
   setup pages). Users with pending TOTP enrolment are sent to `/setup`.
 - **UI**: shadcn/ui components in `src/components/ui`, dark theme by default,
-  sidebar built from the fixed `coreNavigation` (passed as props). Plugins never
-  append sidebar entries; their views will appear inside the fixed sections or as
-  source filters (decision of #67).
+  sidebar built from the fixed `coreNavigation` (passed as props): Overview,
+  Workloads, Hosts, Network, and pinned at the bottom Activity and Settings.
+  Plugins never append sidebar entries; their views appear inside the fixed
+  sections, and the source (e.g. the Docker host) is a filter on the page
+  (decision of #67). Credentials, Agents and Plugins are reached via Settings.
+  Hosts, Network and Activity are empty placeholder pages for now. The topbar
+  has a "Search or jump" button (Ctrl/Cmd+K hint) that is only a shell until the
+  command palette exists.
 
 ## Trust boundaries
 
@@ -911,7 +916,15 @@ logo (`components/brand/logo.tsx`, `app/icon.svg`). The old shadcn names
 All text tokens meet 4.5:1 (WCAG 2.x); input border and focus ring (`signal`)
 meet 3:1. `apps/web/src/lib/contrast.test.ts` parses the hex values from
 `globals.css` and enforces these ratios, so changing a token that drops below
-the limit fails the tests.
+the limit fails the tests. The active sidebar item and hover state use `text`
+on `line` (10.4:1); `text-muted` on `line` is 5.6:1
+(both text, 4.5:1); `danger` on `surface` is 6.9:1.
+
+`apps/web/src/lib/hard-colors.test.ts` scans `apps/web/src` (tests excluded) and
+fails on hex colours, `rgb()/hsl()`, Tailwind palette classes, `black`/`white`
+classes and gradients outside `globals.css` and `components/brand/logo.tsx`. The
+only other exception is `components/totp-qr.tsx` (black on white, so
+authenticator apps can scan the QR code).
 
 - Radii: controls 10 px (`rounded-control`), panels 14-16 px (`rounded-panel`).
 - Interactive elements have a minimum height of 44 px (`min-h-control`); table
@@ -933,10 +946,10 @@ the limit fails the tests.
 Follow-ups (not part of this change):
 
 - SDK changes (`navigation`, summary in `packages/plugin-sdk`).
-- Rework of pages, navigation and dashboard.
-- Switch `containers-table` to `StatusBadge`.
-- Remaining hard-coded colours in feature components (topbar, form-field,
-  log-viewer, app-shell, credentials).
+- Command palette behind "Search or jump", and dashboard cards.
+- Content for the Hosts, Network and Activity pages.
+- SDK change for plugin `navigation` / summary (placement of plugin views in
+  the fixed sections).
 - Remove the compatibility button variants.
 
 ## Conventions

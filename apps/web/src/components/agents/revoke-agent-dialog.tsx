@@ -41,7 +41,7 @@ export function RevokeAgentDialog({
   return (
     <Dialog
       open={agent !== null}
-      title="Revoke agent?"
+      title={agent ? `Revoke agent "${agent.name}"?` : 'Revoke agent?'}
       onClose={() => dispatch({ type: 'cancel' })}
     >
       {agent ? (
@@ -62,11 +62,11 @@ export function RevokeAgentDialog({
             </Button>
             <Button
               type="button"
-              variant="destructive"
+              variant="danger"
               disabled={busy}
               onClick={() => dispatch({ type: 'confirm' })}
             >
-              {busy ? 'Revoking…' : 'Revoke'}
+              {busy ? 'Revoking…' : 'Revoke agent'}
             </Button>
           </div>
         </div>
