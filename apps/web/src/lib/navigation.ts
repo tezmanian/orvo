@@ -11,6 +11,7 @@ export interface NavItem {
  */
 export const coreNavigation: readonly NavItem[] = [
   { href: '/', label: 'Overview' },
+  { href: '/docker', label: 'Docker' },
   { href: '/plugins', label: 'Plugins' },
   { href: '/settings', label: 'Settings', exact: true },
   { href: '/settings/credentials', label: 'Credentials' },

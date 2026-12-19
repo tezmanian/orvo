@@ -135,3 +135,111 @@ export const replaceCredentialInputSchema = z
     }
   });
 export type ReplaceCredentialInput = z.infer<typeof replaceCredentialInputSchema>;
+
+/*
+ * Docker responses mirror apps/api (docker routes, ExecutorClient schemas).
+ * Null lists/maps from the executor (Go nil slices) become empty ones; unknown
+ * fields are stripped.
+ */
+
+const nullableList = <T extends z.ZodType>(item: T) =>
+  z
+    .array(item)
+    .nullable()
+    .transform((value) => value ?? []);
+const nullableLabels = z
+  .record(z.string(), z.string())
+  .nullable()
+  .transform((value) => value ?? {});
+
+export const dockerHostListSchema = z.object({ hosts: z.array(z.object({ name: z.string() })) });
+export type DockerHostList = z.infer<typeof dockerHostListSchema>;
+
+export const dockerPortSchema = z.object({
+  ip: z.string().optional(),
+  privatePort: z.number(),
+  publicPort: z.number().optional(),
+  type: z.string(),
+});
+export type DockerPort = z.infer<typeof dockerPortSchema>;
+
+export const containerSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  image: z.string(),
+  state: z.string(),
+  status: z.string(),
+  created: z.string(),
+  ports: nullableList(dockerPortSchema),
+  labels: nullableLabels,
+});
+export type ContainerSummary = z.infer<typeof containerSummarySchema>;
+
+export const containerListSchema = z.object({
+  containers: nullableList(containerSummarySchema),
+  truncated: z.boolean().optional(),
+});
+export type ContainerList = z.infer<typeof containerListSchema>;
+
+export const containerDetailSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  image: z.string(),
+  created: z.string(),
+  state: z.object({
+    status: z.string(),
+    running: z.boolean(),
+    paused: z.boolean(),
+    restarting: z.boolean(),
+    exitCode: z.number(),
+    health: z.string().optional(),
+    startedAt: z.string().optional(),
+    finishedAt: z.string().optional(),
+  }),
+  restartPolicy: z.object({ name: z.string(), maximumRetryCount: z.number() }),
+  ports: nullableList(dockerPortSchema),
+  mounts: nullableList(
+    z.object({
+      type: z.string(),
+      name: z.string().optional(),
+      source: z.string(),
+      destination: z.string(),
+      readWrite: z.boolean(),
+    }),
+  ),
+  networks: nullableList(
+    z.object({
+      name: z.string(),
+      ipAddress: z.string().optional(),
+      gateway: z.string().optional(),
+    }),
+  ),
+  labels: nullableLabels,
+});
+export type ContainerDetail = z.infer<typeof containerDetailSchema>;
+
+export const confirmationSchema = z.object({
+  token: z.string().min(1),
+  expiresAt: z.string().min(1),
+});
+export type Confirmation = z.infer<typeof confirmationSchema>;
+
+export const actionResultSchema = z.object({
+  id: z.string(),
+  action: z.string(),
+  state: z.string(),
+});
+export type ActionResult = z.infer<typeof actionResultSchema>;
+
+/** SSE events of the log stream (`log`, `end`, `error`). */
+export const logLineSchema = z.object({
+  stream: z.enum(['stdout', 'stderr']),
+  ts: z.string().max(64).optional(),
+  line: z.string(),
+});
+export type LogLine = z.infer<typeof logLineSchema>;
+export const logEndSchema = z.object({ reason: z.string().max(64) });
+export const logErrorSchema = z.object({ code: z.string().max(64) });
+
+export const DOCKER_ACTIONS = ['start', 'stop', 'restart'] as const;
+export type DockerAction = (typeof DOCKER_ACTIONS)[number];

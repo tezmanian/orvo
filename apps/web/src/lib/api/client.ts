@@ -33,7 +33,7 @@ export interface ApiClientOptions {
  */
 export class ApiClient {
   private csrfToken: string | null = null;
-  private readonly baseUrl: string;
+  readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: ApiClientOptions = {}) {
