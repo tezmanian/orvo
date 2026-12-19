@@ -333,6 +333,25 @@ its own client certificate; there is no infrastructure token on the host.
   source test fails if `os/exec` appears anywhere else, if shell strings
   appear, or if the registry contains more than the two actions.
 
+#### Installation of the agent
+
+`scripts/install-agent.sh` installs the agent; `docs/host-agent.md` is the
+step-by-step guide. The script verifies the SHA-256 checksum of the binary
+against `SHA256SUMS` before it changes anything (a missing entry or a mismatch
+aborts), accepts downloads over https only (`curl --proto '=https'`, private
+temporary directory) and is never meant to be piped into a shell. It creates
+the user `orvo-agent`, the state directory (0700), the configuration (0640),
+and a hardened systemd unit (`NoNewPrivileges`, `ProtectSystem=strict`,
+`ReadWritePaths=/var/lib/orvo-agent`, empty capability set, `@system-service`
+syscall filter, `AF_UNIX` kept for `systemctl show`). The token comes from a
+`0600` file or stdin, never an argument. The service is enabled only after
+`orvo-agent enrol` succeeded; an existing `agent.crt` is never overwritten, so
+re-runs are idempotent. `scripts/build-agent-release.sh` (`pnpm release:agent`)
+builds linux/amd64 and linux/arm64 into `dist/agent` with a `SHA256SUMS`;
+`scripts/test-install-agent.sh` (part of `pnpm check:sh`) tests the installer
+with local files only. Release signing is not part of this yet, and the unit
+has not been tested on a real host.
+
 ## Action registry, authorisation and confirmation
 
 Implements ADR 0002 in `services/executor` (`internal/action`,

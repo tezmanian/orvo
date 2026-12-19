@@ -1,0 +1,114 @@
+# Installing the host agent
+
+The host agent is a small Go program that runs on a host as a systemd service.
+It enrols once with a one-time token, then connects to the executor itself
+(mutual TLS, pull) and runs two fixed actions: `host.system.info` and
+`host.service.status` for an allowlist of systemd units. There is no generic
+shell or command action. See [ADR 0013](decisions/0013-host-agent.md).
+
+## Security model
+
+- The only credential on the host is the agent's own client certificate. The
+  private key is generated on the host and never leaves it.
+- The enrolment token is valid for 15 minutes and works once. It is never
+  passed as a command line argument and never logged.
+- The installer verifies the SHA-256 checksum of the binary **before** it
+  changes anything on the system, and starts the service only after a
+  successful enrolment.
+- Nothing in this guide pipes a download into a shell. Download, check, read,
+  then run.
+
+**Limits of the checksum.** A `SHA256SUMS` file that comes from the same place
+as the binary protects against corrupted or partly manipulated downloads, not
+against a compromised download server. Where possible, get the checksum over a
+second channel (for example the release notes, or a build you did yourself with
+`pnpm release:agent`). Signing releases is an open point.
+
+## Requirements
+
+- Linux with systemd, `amd64` or `arm64`, root access, `bash`, `sha256sum`.
+- The executor agent listener must be reachable from the host (see
+  ARCHITECTURE.md, "Host agents").
+- The executor CA certificate (public, PEM).
+
+## Step by step
+
+1. **Create a token.** In Orvo open Settings > Agents (admins only) and create
+   a token. It is shown once and expires after 15 minutes. Save it into a file
+   on the host with mode `0600`, and copy the CA certificate to the host as
+   `ca.crt`.
+
+   ```sh
+   install -m 0600 /dev/null token
+   # paste the token into the file, then:
+   ```
+
+2. **Download the release files** `orvo-agent-linux-<arch>` (`amd64` or
+   `arm64`) and `SHA256SUMS` from your release location into a new directory.
+
+3. **Compare the checksum:**
+
+   ```sh
+   sha256sum -c --ignore-missing SHA256SUMS
+   ```
+
+   The line for your binary must say `OK`. Otherwise stop and discard the files.
+
+4. **Download `install-agent.sh`, read it, then run it from disk** (never via a
+   pipe). It verifies the checksum again and aborts on a mismatch:
+
+   ```sh
+   sudo bash install-agent.sh \
+     --binary ./orvo-agent-linux-amd64 --sums ./SHA256SUMS \
+     --executor https://executor.example.lan:4101 \
+     --ca-file ./ca.crt --token-file ./token \
+     --units sshd.service,wg-quick@wg0.service
+   ```
+
+   Instead of `--binary`/`--sums` you can use `--base-url https://...` (https
+   only) and optionally `--version`; the script then downloads both files with
+   `curl --proto '=https'` into a private temporary directory. The token can
+   also be piped to stdin instead of `--token-file`. `--dry-run` only verifies
+   the checksum.
+
+   The script creates the user `orvo-agent` (no login, no home), the state
+   directory `/var/lib/orvo-agent` (0700), `/usr/local/bin/orvo-agent`,
+   `/etc/orvo-agent/config.json` and the unit
+   `/etc/systemd/system/orvo-agent.service`, runs `orvo-agent enrol` and only
+   then `systemctl enable --now orvo-agent`. The token file is deleted after a
+   successful enrolment. If enrolment fails the service is not started; create
+   a new token and run the script again.
+
+5. **Check:** `systemctl status orvo-agent` and see the agent in Settings >
+   Agents.
+
+## Operation
+
+- **Allowed units:** edit `units` in `/etc/orvo-agent/config.json` (the
+  executor has its own allowlist too), then `systemctl restart orvo-agent`.
+- **Update:** verify the new binary as above and run the script again. An
+  existing `agent.crt` is kept and enrolment is skipped.
+- **Revoke:** Settings > Agents > revoke. This is destructive and needs a
+  confirmation. The agent then exits with code 3 and is not restarted.
+- **Uninstall:** `systemctl disable --now orvo-agent`, remove the unit,
+  `/usr/local/bin/orvo-agent`, `/etc/orvo-agent`, `/var/lib/orvo-agent` and the
+  user `orvo-agent`; revoke the agent in Orvo.
+
+## Hardening of the unit
+
+The unit runs as `orvo-agent` with `NoNewPrivileges`, `ProtectSystem=strict`,
+`ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectKernel*`, an empty
+`CapabilityBoundingSet`, `SystemCallFilter=@system-service` and write access
+only to `/var/lib/orvo-agent`. `RestrictAddressFamilies` includes `AF_UNIX`
+because `systemctl show` needs the system D-Bus socket.
+
+The unit has not been tested on a real host yet. If `host.service.status` fails
+there, check `journalctl -u orvo-agent` and loosen the filter deliberately.
+
+## Troubleshooting
+
+- Exit code `3`: the executor rejected the certificate (revoked or unknown
+  agent). Create a new token and enrol again; the old `agent.crt` has to be
+  removed from `/var/lib/orvo-agent` first.
+- `CHECKSUM MISMATCH`: re-download; if it persists, do not install.
+- Enrolment failed: the token may be expired or used; create a new one.

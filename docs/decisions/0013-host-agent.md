@@ -89,4 +89,11 @@ requirements.
   change (re-enrol with a new token).
 - Host actions need the agent to be polling; an offline agent shows up as
   `upstream_unavailable`.
-- Out of scope here: the agent program, API routes, UI and installer script.
+
+The installer (`scripts/install-agent.sh`) downloads or takes the agent binary
+together with `SHA256SUMS` and verifies the checksum before it changes
+anything on the host. Documentation never pipes a download into a shell. The
+token is read only from a `0600` file or stdin, the service starts only after
+a successful enrolment, and the systemd unit is hardened (unprivileged user,
+`NoNewPrivileges`, `ProtectSystem=strict`). A checksum from the same source
+does not replace a signature; release signing remains open.
