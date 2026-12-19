@@ -133,6 +133,18 @@ These rules apply to every feature and every plugin:
   of the plugin responses. Start, stop, failure, restart and give-up are audited
   (`plugin.start`, `plugin.stop`, `plugin.failure`, `plugin.restart`,
   `plugin.failed`). Plugins are not sandboxed yet (ARCHITECTURE.md).
+- **Plugin actions.** The core resolves the actions of a resource from the
+  capabilities of enabled, running plugins: an action is offered only if every
+  capability it requires is provided by an enabled, running plugin (it
+  disappears when that plugin is disabled or crashes). Endpoints:
+  `GET /api/plugin-registry/plugins` (viewer: status and navigation),
+  `GET /api/resources/:kind/:id/actions` (viewer) and
+  `POST /api/resources/:kind/:id/actions/:action` (operator). The body is
+  validated against the action's input schema, destructive actions need
+  `confirm: true`, and each call (also each rejection) is audited as
+  `plugin.action_invoke` with field names only. Plugins reach the executor only
+  through fixed, scoped actions on behalf of the invoking user (ARCHITECTURE.md);
+  there is no endpoint for arbitrary commands or HTTP requests.
 
   ```
   (new, valid) -> pending-approval --approve--> approved --enable--> enabled
