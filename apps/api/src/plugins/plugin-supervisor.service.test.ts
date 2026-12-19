@@ -454,3 +454,78 @@ describe('stop', () => {
     expect(await supervisor.start('provider')).toBe(false);
   });
 });
+
+describe('invoke and status events', () => {
+  const params = {
+    invokeId: 'i-1',
+    action: 'inspect',
+    resourceKind: 'fake.box',
+    resourceId: 'box1',
+    input: {},
+  };
+
+  it('invokes only a running plugin, otherwise fails with plugin_unavailable', async () => {
+    await supervisor.onModuleInit();
+    await expect(supervisor.invoke('provider', params, 500)).rejects.toMatchObject({
+      kind: 'plugin_unavailable',
+    });
+    await enable('provider');
+    await expect(supervisor.invoke('provider', params, 500)).resolves.toEqual({
+      data: { ok: true },
+    });
+    expect(spawner.last('provider').requests).toContain('plugin.invoke');
+    await crash('provider');
+    expect(supervisor.status('provider').status).toBe('backoff');
+    await expect(supervisor.invoke('provider', params, 500)).rejects.toMatchObject({
+      kind: 'plugin_unavailable',
+    });
+  });
+
+  it('maps plugin failures, timeouts and invalid results to fixed kinds', async () => {
+    await supervisor.onModuleInit();
+    await enable('provider');
+    const proc = spawner.last('provider');
+    proc.behavior.invoke = () => Promise.reject(new Error('secret'));
+    await expect(supervisor.invoke('provider', params, 500)).rejects.toMatchObject({
+      kind: 'plugin_error',
+      message: 'plugin_error',
+    });
+    proc.behavior.invoke = () => Promise.resolve({ unexpected: true });
+    await expect(supervisor.invoke('provider', params, 500)).rejects.toMatchObject({
+      kind: 'plugin_error',
+    });
+    proc.behavior.invoke = 'hang';
+    const pending = expect(supervisor.invoke('provider', params, 500)).rejects.toMatchObject({
+      kind: 'plugin_timeout',
+    });
+    await time.advance(600);
+    await pending;
+  });
+
+  it('notifies listeners on start, crash, failure and stop', async () => {
+    const seen: string[] = [];
+    await supervisor.onModuleInit();
+    const off = supervisor.onStatusChange(() => seen.push(supervisor.status('provider').status));
+    await enable('provider');
+    await crash('provider');
+    await supervisor.stop('provider');
+    off();
+    expect(seen).toEqual(expect.arrayContaining(['starting', 'running', 'backoff', 'stopped']));
+    const count = seen.length;
+    await supervisor.start('provider');
+    expect(seen).toHaveLength(count);
+  });
+
+  it('routes core.executor.invoke of a plugin to the request handler with the plugin id', async () => {
+    const calls: unknown[] = [];
+    supervisor.setPluginRequestHandler((pluginId, method, p) => {
+      calls.push([pluginId, method, p]);
+      return Promise.resolve({ fine: true });
+    });
+    await supervisor.onModuleInit();
+    await enable('provider');
+    const reply = await spawner.last('provider').callCore('core.executor.invoke', { a: 1 });
+    expect(reply.result).toEqual({ fine: true });
+    expect(calls).toEqual([['provider', 'core.executor.invoke', { a: 1 }]]);
+  });
+});

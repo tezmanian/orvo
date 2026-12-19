@@ -8,7 +8,7 @@ import {
   type PluginSpawner,
   type PluginSpawnSpec,
 } from './plugin-process.js';
-import { PROTOCOL_VERSION } from './rpc/protocol.js';
+import { type InvokeParams, PROTOCOL_VERSION } from './rpc/protocol.js';
 import { type RpcChannel } from './rpc/transport.js';
 import { type Scheduler, type TimerHandle } from './scheduler.js';
 
@@ -24,7 +24,11 @@ export const providerManifest = (over: Record<string, unknown> = {}): Record<str
   ...over,
 });
 
-/** Fake plugin that requires `container.exec` on the provider's resource kind. */
+/**
+ * Fake plugin that requires `container.exec` on the provider's resource kind.
+ * Its actions: `inspect` (harmless, with an input schema) and `wipe`
+ * (destructive); both need `container.exec`. `always` needs nothing.
+ */
 export const consumerManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   manifestVersion: 1,
   id: 'fake-consumer',
@@ -32,6 +36,47 @@ export const consumerManifest = (over: Record<string, unknown> = {}): Record<str
   version: '0.1.0',
   requires: [{ capability: 'container.exec', on: ['fake.box'] }],
   permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    {
+      id: 'inspect',
+      label: 'Inspect',
+      targets: ['fake.box'],
+      requires: ['container.exec'],
+      input: {
+        fields: [
+          { name: 'note', type: 'string', label: 'Note', required: true, maxLength: 20 },
+          { name: 'level', type: 'number', label: 'Level', min: 1, max: 5, integer: true },
+          {
+            name: 'mode',
+            type: 'select',
+            label: 'Mode',
+            options: [{ value: 'fast', label: 'Fast' }],
+          },
+        ],
+      },
+    },
+    {
+      id: 'wipe',
+      label: 'Wipe',
+      targets: ['fake.box'],
+      destructive: true,
+      confirm: 'Really wipe?',
+      requires: ['container.exec'],
+    },
+    { id: 'always', label: 'Always', targets: ['fake.box'] },
+  ],
+  ui: {
+    navigation: [{ id: 'boxes', label: 'Boxes', icon: 'box', view: 'boxes' }],
+    views: [
+      {
+        type: 'table',
+        id: 'boxes',
+        title: 'Boxes',
+        resource: 'fake.box',
+        columns: [{ field: 'name', label: 'Name' }],
+      },
+    ],
+  },
   ...over,
 });
 
@@ -125,7 +170,18 @@ export interface FakeBehavior {
   ignoreShutdown: boolean;
   /** Keep running after SIGTERM (only SIGKILL ends it). */
   ignoreTerm: boolean;
+  /**
+   * Answer to `plugin.invoke`. May call `core` (`core.executor.invoke`) like a
+   * real plugin; a rejection answers with a JSON-RPC error, `'hang'` never answers.
+   */
+  invoke: 'hang' | ((params: InvokeParams, core: CoreCall) => Promise<unknown>);
 }
+
+/** What a fake plugin sees when it calls the core: the result or the JSON-RPC error. */
+export type CoreCall = (
+  method: string,
+  params: unknown,
+) => Promise<{ result?: unknown; error?: { code: number; message: string } }>;
 
 export const healthyBehavior = (
   pluginId: string,
@@ -135,6 +191,7 @@ export const healthyBehavior = (
   health: 'ok',
   ignoreShutdown: false,
   ignoreTerm: false,
+  invoke: () => Promise.resolve({ data: { ok: true } }),
   ...over,
 });
 
@@ -185,6 +242,8 @@ export class FakePluginProcess implements PluginProcess {
   exitInfo: ExitInfo | undefined;
   stderr = '';
   private exitHandlers: ((info: ExitInfo) => void)[] = [];
+  private nextCoreId = 1;
+  private readonly coreCalls = new Map<string, (message: unknown) => void>();
 
   constructor(public behavior: FakeBehavior) {
     this.channel.onSend = (line) => this.respond(line);
@@ -216,8 +275,21 @@ export class FakePluginProcess implements PluginProcess {
     for (const handler of this.exitHandlers.splice(0)) handler(this.exitInfo);
   }
 
+  /** The plugin calls a core method (plugin -> core request). */
+  callCore: CoreCall = (method, params) =>
+    new Promise((resolve) => {
+      const id = `p${this.nextCoreId++}`;
+      this.coreCalls.set(id, (m) => resolve(m as never));
+      this.channel.fromPlugin(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
+    });
+
   private respond(line: string): void {
-    const message = JSON.parse(line) as { id?: number; method: string };
+    const message = JSON.parse(line) as { id?: number | string; method?: string };
+    if (message.method === undefined) {
+      // An answer of the core to a request this fake plugin made.
+      this.coreCalls.get(String(message.id))?.(message);
+      return;
+    }
     this.requests.push(message.method);
     const reply = (result: unknown): void =>
       this.channel.fromPlugin(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\n');
@@ -227,6 +299,19 @@ export class FakePluginProcess implements PluginProcess {
     } else if (message.method === 'core.health') {
       if (b.health === 'ok') reply({ status: 'ok' });
       else if (b.health === 'garbage') reply({ status: 'melting' });
+    } else if (message.method === 'plugin.invoke') {
+      const run = b.invoke;
+      if (run === 'hang') return;
+      const params = (message as unknown as { params: InvokeParams }).params;
+      run(params, (method, p) => this.callCore(method, p)).then(reply, (error: unknown) =>
+        this.channel.fromPlugin(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32000, message: error instanceof Error ? error.message : 'failed' },
+          }) + '\n',
+        ),
+      );
     } else if (message.method === 'core.shutdown') {
       if (!b.ignoreShutdown) {
         reply({});
