@@ -32,6 +32,7 @@ import (
 	"github.com/tezmanian/orvo/services/executor/internal/kubernetes"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/server"
+	"github.com/tezmanian/orvo/services/executor/internal/unifi"
 )
 
 func main() {
@@ -98,6 +99,10 @@ func runServe(args []string, stderr io.Writer) int {
 	if err := registerDocker(registry, *dataDir, logger); err != nil {
 		// Invalid integration configuration is a start-up error, never a
 		// silent fallback.
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	if err := registerUnifi(registry, *dataDir, store, logger); err != nil {
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
@@ -213,6 +218,27 @@ func registerDocker(reg *action.Registry, dataDir string, logger *slog.Logger) e
 		return err
 	}
 	logger.Info("docker actions registered", "endpoints", len(endpoints))
+	return nil
+}
+
+// registerUnifi loads the UniFi controller configuration and registers the
+// read actions. A missing file means no UniFi actions; an invalid file is a
+// start-up error. An unreachable controller is not a start-up error; it is
+// reported per action. Credentials are read from the store on demand.
+func registerUnifi(reg *action.Registry, dataDir string, secrets unifi.Secrets, logger *slog.Logger) error {
+	path := unifi.ConfigPath(dataDir)
+	endpoints, found, err := unifi.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		logger.Info("no unifi configuration found, unifi actions are disabled", "path", path)
+		return nil
+	}
+	if err := unifi.Register(reg, endpoints, secrets); err != nil {
+		return err
+	}
+	logger.Info("unifi actions registered", "endpoints", len(endpoints))
 	return nil
 }
 

@@ -724,6 +724,88 @@ path or action pass-through and no credential in the web app.
   does not buffer SSE and `compress` stays at its default. Compression of
   other responses belongs to the reverse proxy (#23).
 
+## UniFi integration
+
+Part 1 of the UniFi plugin: the executor can read sites, devices and clients
+of a local UniFi Network controller or UniFi OS console. Restart, the API and
+the plugin follow in later tickets. Package: `services/executor/internal/unifi`
+(standard library only).
+
+**Configuration.** Named controllers come from `<data-dir>/unifi.json`
+(override: `ORVO_EXECUTOR_UNIFI_CONFIG`; mode 0600, max 64 KiB, unknown fields
+rejected, max 32 endpoints). The file holds no secrets:
+
+```json
+{
+  "endpoints": [
+    {
+      "name": "home",
+      "url": "https://192.168.1.1",
+      "credential": "unifi-home",
+      "variant": "unifios",
+      "fingerprintSha256": "<64 hex characters>",
+      "timeoutSeconds": 10
+    }
+  ]
+}
+```
+
+- `url`: `https` only, host and optional port; no userinfo, path, query.
+- `credential`: ID of a credential store entry of type `unifi.login`.
+- `variant`: `unifios` (paths below `/proxy/network`) or `classic`.
+- Exactly one of `caCert` (PEM file) or `fingerprintSha256`. Neither, both or a
+  malformed pin is a configuration error and the executor does not start. A
+  missing file means no UniFi actions. An unreachable controller is not a
+  start-up error; it is reported per action.
+
+**Credential format.** The secret of a `unifi.login` entry is JSON with exactly
+one of two shapes, validated strictly (unknown fields rejected, fields
+limited to 1 KiB):
+
+- `{"apiKey": "..."}` - official local API key, sent as `X-API-KEY`.
+- `{"username": "...", "password": "..."}` - local user fallback. The client
+  logs in once (`/api/auth/login` for UniFi OS, `/api/login` for classic),
+  keeps the session cookie in a cookie jar, forwards the CSRF token and logs in
+  again exactly once after a 401. Use a read-only local user. The login POST is
+  the only non-GET request of the package; its path and body shape are fixed.
+
+The secret is read from the store whenever it is needed, so a rotated
+credential applies without a restart. A missing entry, a wrong type or an
+invalid format yields `upstream_error` without any secret in the message.
+
+**TLS.** Minimum TLS 1.2, no redirects, no proxy from the environment.
+
+- CA mode: standard chain and host name verification against `caCert`.
+- Pin mode: controllers are usually self-signed, so the chain check would
+  always fail. `InsecureSkipVerify` is set only together with a
+  `VerifyConnection` callback that compares the SHA-256 of the leaf certificate
+  (DER) with the pin in constant time and fails closed (no certificate, wrong
+  or malformed pin). The pin replaces the chain check.
+
+**Actions** (all read-only, `viewer`, target = endpoint name; unknown endpoint
+is `not_found`):
+
+| Action              | Parameters                           | Result                                                             |
+| ------------------- | ------------------------------------ | ------------------------------------------------------------------ |
+| `unifi.site.list`   | -                                    | sites: id, name, description                                       |
+| `unifi.device.list` | `site` (optional, default `default`) | devices: id, name, model, ip, mac, status, uptimeSeconds, firmware |
+| `unifi.client.list` | `site` (optional, default `default`) | clients: name, ip, mac, connection (`wired`/`wireless`), ssid      |
+
+Fixed GET paths (UniFi OS prefix `/proxy/network`, classic without it):
+`/api/self/sites`, `/api/s/{site}/stat/device`, `/api/s/{site}/stat/sta`. The
+`site` parameter must match `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` and is
+path-escaped.
+
+**Response validation.** Bodies are limited to 4 MiB (larger is an error); the
+content type must be `application/json`; the envelope must contain
+`meta.rc == "ok"` and a `data` array. Only the fields above are copied into
+the output DTOs, strings are stripped of control characters and cut to 128
+characters, lists are cut at 2000 entries (`truncated: true`). Unknown
+upstream fields are ignored; raw controller data never leaves the package.
+Failures map to `upstream_unavailable` (connection, TLS), `upstream_timeout`
+and `upstream_error`; the caller only sees fixed messages, never URLs, cookies,
+tokens or passwords (Go `url.Error` texts are not forwarded).
+
 ## Kubernetes access (executor)
 
 `services/executor/internal/kubernetes` reads existing clusters (for example
