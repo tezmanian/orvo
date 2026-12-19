@@ -856,8 +856,9 @@ audit entry is the only log entry.
 
 Parts 1 and 2 of the UniFi plugin: the executor can read sites, devices and
 clients of a local UniFi Network controller or UniFi OS console and restart a
-device (destructive, confirmed, audited). The API and the plugin follow in
-later tickets. Package: `services/executor/internal/unifi`
+device (destructive, confirmed, audited). The API broker
+(`core.executor.invoke`, see Plugin host) passes these four actions on to
+plugins; the plugin itself follows in a later ticket. Package: `services/executor/internal/unifi`
 (standard library only).
 
 **Configuration.** Named controllers come from `<data-dir>/unifi.json`
@@ -1153,7 +1154,12 @@ resourceId, input }` -> `{ data? }` (result at most 32 KiB). `invokeId` is the
   correlation id of this user call.
 - **`core.executor.invoke`** (plugin -> core, `ExecutorBroker`): `{ invokeId,
 action, host, args }` with `action` from the fixed list
-  `docker.container.{list,inspect,start,stop,restart}`; strict schema. The core
+  `docker.container.{list,inspect,start,stop,restart}` and
+  `unifi.{site.list,device.list,client.list,device.restart}`; strict schema.
+  `args` is checked per action family: Docker actions take `id`/`all` only,
+  UniFi actions `site`/`mac` only (the other family's fields are rejected).
+  `mac` is six hex pairs separated by `:`; it is lower-cased once at parsing, so
+  confirmation token request and action carry identical params. The core
   accepts it only while the user invoke named by `invokeId` of the same plugin is in
   flight; the actor (user id, role) always comes from that invoke, never from the
   plugin. The plugin needs the approved permission `executor.invoke`. Scope: a
@@ -1166,11 +1172,23 @@ action, host, args }` with `action` from the fixed list
   mapped to `executor_error:<code>` (fixed codes, no executor text). All calls go
   through `ExecutorClient`; the plugin holds no credentials (ADR 0002).
   `container.exec` is a capability only and has no executor action.
+  A resource of kind `unifi.device` has the id `<endpoint>:<site>:<mac>`
+  (endpoint and site contain no `:`); `host` is the executor's UniFi endpoint
+  name. Scope: `host` must be the endpoint of the resource; `unifi.site.list`
+  only there; `unifi.device.list`/`unifi.client.list` only with `site` equal to
+  the site of the resource (a missing `site` is `invalid_args`, never the
+  executor's `default`); `unifi.device.restart` only for the resource's own
+  `site` and `mac`, only if the invoked action is `destructive` and the user
+  sent `confirm: true`. The core requests the token itself
+  (`requestUnifiRestartConfirmation`) and passes it only to the executor; it is
+  never part of the plugin reply, an error text, a log line or an audit entry.
+  Docker actions on a `unifi.device` resource and the reverse are
+  `out_of_scope`.
 - **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
   target = plugin id, details: action id, resource kind/id, result or rejection
   reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`
   for every broker write and every broker refusal (executor action, host,
-  container id, reason). The invoke route uses `@SkipAudit` because the
+  container id or site/mac, reason). The invoke route uses `@SkipAudit` because the
   service writes these entries itself. Input values are never audited. A failed audit write is
   logged and does not fail the call (fail open, ADR 0012).
 
