@@ -20,9 +20,9 @@ pools instead of an ACL on `/`; it is not required for the ACL below.
 `Datastore.Audit` is listed for completeness: none of the four actions reads
 storage, so the role below leaves it out (least privilege).
 
-Nothing else is needed. In particular, **do not** grant `VM.PowerMgmt`,
-`VM.Config.*`, `Sys.Modify` or `Sys.PowerMgmt` for this part. Power actions
-(planned for a later part) will need `VM.PowerMgmt` and are documented then.
+Nothing else is needed for the read-only actions. In particular, **do not** grant `VM.PowerMgmt`,
+`VM.Config.*`, `Sys.Modify` or `Sys.PowerMgmt` to this role. Power actions
+need `VM.PowerMgmt` and use a separate role (see "Power actions" below).
 
 ## Step by step
 
@@ -69,6 +69,49 @@ Run on a Proxmox node as `root` (or an administrator).
    ```sh
    pveum user permissions 'orvo@pve!monitor'
    ```
+
+## Power actions: additional privilege `VM.PowerMgmt`
+
+The power actions (`proxmox.guest.start`, `proxmox.guest.shutdown`,
+`proxmox.guest.reboot`, `proxmox.guest.stop`) call
+`POST /nodes/{node}/{qemu|lxc}/{vmid}/status/{start|shutdown|reboot|stop}` and
+read the task status. They need `VM.PowerMgmt` in addition to the audit
+privileges. The read-only token above is **not** enough: Proxmox answers 401/403
+and the action fails with `upstream_error` and a hint to this privilege. The
+read-only token stays the recommended default; use a separate role (and ideally
+a separate token and vault entry) only if you want Orvo to control guests.
+
+| Privilege      | Path                 | Why                                       |
+| -------------- | -------------------- | ----------------------------------------- |
+| `Sys.Audit`    | `/`                  | As above                                  |
+| `VM.Audit`     | `/`                  | As above (the status check before a call) |
+| `VM.PowerMgmt` | `/` or `/vms/<vmid>` | Start, shutdown, reboot, stop of a guest  |
+
+1. **Create a second role:**
+
+   ```sh
+   pveum role add OrvoOperator -privs "Sys.Audit,VM.Audit,VM.PowerMgmt"
+   ```
+
+2. **Grant it** to the user and the token (privilege separation needs both),
+   either on `/` or only on the guests that may be controlled:
+
+   ```sh
+   pveum acl modify /vms/100 --roles OrvoOperator --users orvo@pve
+   pveum acl modify /vms/100 --roles OrvoOperator --tokens 'orvo@pve!monitor'
+   ```
+
+   Use `/` for all guests. With a narrower path, guests outside it stay
+   read-only for Orvo (the action fails with `upstream_error`).
+
+Nothing else is needed: no `VM.Config.*`, `VM.Allocate`, `Sys.Modify` or
+`Sys.PowerMgmt`.
+
+**Timing.** The executor waits for the Proxmox task for at most 20 s (a whole
+power call at most 25 s), which is below the 30 s the API allows for a plugin
+invocation. If a task takes longer the action returns `upstream_timeout`; the
+task keeps running in Proxmox (its UPID is in the executor audit log) and is not
+sent again. Check the task list in Proxmox before you repeat the action.
 
 ## Store the secret in the vault
 
