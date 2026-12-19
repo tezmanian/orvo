@@ -433,18 +433,21 @@ export class ExecutorClient implements OnModuleDestroy {
 
   /**
    * Requests a one-time confirmation token for a destructive container action.
-   * The executor binds it to user, action and target (the endpoint name, ADR 0011).
+   * The executor binds it to user, action, target (the endpoint name, ADR 0011)
+   * and the action params, so it is only valid for exactly this container.
    */
   async requestConfirmation(
     actor: ExecutorActor,
     action: DestructiveContainerAction,
     host: string,
+    id: string,
   ): Promise<DockerConfirmation> {
     const reply = await this.postJson('/confirmations', {
       user: actor.id,
       role: actor.role,
       action: `docker.container.${action}`,
       target: host,
+      params: { id },
     });
     return parseResult(dockerConfirmationSchema, reply);
   }

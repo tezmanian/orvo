@@ -104,7 +104,7 @@ These rules apply to every feature and every plugin:
   the API nor in the executor.
 - **Destructive actions need confirmation** (UI dialog). The executor re-checks
   role and a short-lived (60 s), single-use confirmation token bound to user,
-  action and target (ARCHITECTURE.md, "Action registry").
+  action, target and action params (ARCHITECTURE.md, "Action registry").
 - **Everything that changes state is audited** (who, what, target, result),
   including denials and issued confirmation tokens; the executor keeps its own
   action log without parameter values or secrets. Entries never contain

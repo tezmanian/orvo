@@ -35,6 +35,10 @@ type ConfirmationRequest struct {
 	Role   string `json:"role"`
 	Action string `json:"action"`
 	Target string `json:"target"`
+
+	// Params are the params of the intended action; the token is bound to
+	// their digest.
+	Params json.RawMessage `json:"params,omitempty"`
 }
 
 // decodeStrict reads at most MaxBodyBytes of one JSON object into v and
