@@ -941,7 +941,8 @@ tokens or passwords (Go `url.Error` texts are not forwarded).
 
 `services/executor/internal/kubernetes` reads existing clusters (for example
 k3s). There is no provisioning, no manifest apply and no exec into pods.
-Decisions: [ADR 0015](docs/decisions/0015-kubernetes-access.md).
+Decisions: [ADR 0015](docs/decisions/0015-kubernetes-access.md),
+[ADR 0016](docs/decisions/0016-kubernetes-mutations-and-log-streaming.md).
 
 **Credentials stay in the executor.** The cluster credential is a credential of
 type `kubeconfig` in the credential store (ADR 0002). API, web and plugins only
@@ -965,19 +966,40 @@ Authentication is a bearer `token` or `client-certificate-data` plus
 `client-key-data` (exactly one).
 
 **Client.** Standard library only. TLS >= 1.2 with the CA from the kubeconfig,
-no proxy from the environment, no redirects. The method is fixed to GET and the
-path must match a fixed allowlist (`/api/v1/namespaces`,
+no proxy from the environment, no redirects. Requests must match a fixed
+allowlist of full (method, path) pairs ([ADR 0016](docs/decisions/0016-kubernetes-mutations-and-log-streaming.md)):
+GET `/api/v1/namespaces`,
 `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets,daemonsets}`,
-`/api/v1/namespaces/{ns}/pods`); a test pins it. Limits: 4 MiB per response,
+`/api/v1/namespaces/{ns}/pods` and `/api/v1/namespaces/{ns}/pods/{pod}/log`;
+PATCH `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets,daemonsets}/{name}`
+and `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets}/{name}/scale`.
+A test pins the table. PATCH is never retried. Limits: 4 MiB per response,
 request timeout (default 10 s, max 120 s), `limit=500` and at most 500 entries
 per list (`truncated` flag).
 
-**Actions** (all `viewer`, target = cluster name):
+**Actions** (target = cluster name):
 
-- `k8s.namespace.list` (no params) -> `{namespaces, truncated}`
-- `k8s.workload.list` (`namespace`: DNS-1123 label, max 63; `kind`:
+- `k8s.namespace.list` (viewer, no params) -> `{namespaces, truncated}`
+- `k8s.workload.list` (viewer; `namespace`: DNS-1123 label, max 63; `kind`:
   `deployment`, `statefulset` or `daemonset`) -> `{workloads, truncated}`
-- `k8s.pod.list` (`namespace`) -> `{pods, truncated}`
+- `k8s.pod.list` (viewer; `namespace`) -> `{pods, truncated}`
+- `k8s.pod.logs` (viewer, streaming via `POST /actions/stream`; `namespace`,
+  `pod`, optional `container`, `follow`, `tail` 0..5000 default 100, `since`
+  seconds up to 7 days). Executor limits: 5 min, 16 MiB, 64 KiB per line.
+  Frames carry the timestamp separately; lines are never logged. Audit:
+  `stream_start` / `stream_end`.
+- `k8s.workload.restart` (operator, destructive, confirmation token; `namespace`,
+  `kind`, `name`) -> `{kind, namespace, name, restartedAt}`. Fixed strategic
+  merge patch that sets only the pod template annotation
+  `kubectl.kubernetes.io/restartedAt`.
+- `k8s.workload.scale` (operator, destructive, confirmation token; `namespace`,
+  `kind` deployment or statefulset, `name`, `replicas` 0..50) ->
+  `{kind, namespace, name, replicas}`. Fixed merge patch `{"spec":{"replicas":N}}`
+  on the scale subresource.
+
+Needed Kubernetes RBAC besides the read rights: `get` on `pods/log`, `patch` on
+`deployments`, `statefulsets`, `daemonsets` and on `deployments/scale`,
+`statefulsets/scale`.
 
 Results are small DTOs (name, namespace, replicas/ready, phase, restarts,
 node, `createdAt`); raw Kubernetes JSON, env and annotations never leave the

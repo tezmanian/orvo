@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -67,6 +69,8 @@ type recorded struct {
 	Path   string
 	Query  string
 	Auth   string
+	Body   string
+	CType  string
 }
 
 // fakeAPI is a fake Kubernetes API server (TLS, optional client certificate).
@@ -114,7 +118,9 @@ func (f *fakeAPI) requests() []recorded {
 
 func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	f.reqs = append(f.reqs, recorded{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization")})
+	reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	f.reqs = append(f.reqs, recorded{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization"), Body: string(reqBody), CType: r.Header.Get("Content-Type")})
+	r.Body = io.NopCloser(bytes.NewReader(reqBody))
 	override := f.override
 	f.mu.Unlock()
 	if override != nil {
