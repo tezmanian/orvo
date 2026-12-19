@@ -89,6 +89,7 @@ requirements.
   change (re-enrol with a new token).
 - Host actions need the agent to be polling; an offline agent shows up as
   `upstream_unavailable`.
+- Out of scope here: the agent program, API routes, UI and installer script.
 
 The installer (`scripts/install-agent.sh`) downloads or takes the agent binary
 together with `SHA256SUMS` and verifies the checksum before it changes

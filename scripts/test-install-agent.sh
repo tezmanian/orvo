@@ -163,6 +163,13 @@ for f in "$root/README.md" "$root/docs/host-agent.md" "$root/ARCHITECTURE.md" "$
 done
 if [ "$bad" -eq 0 ]; then pass "no curl|sh in docs and scripts"; else fail "no curl|sh in docs and scripts"; fi
 
+# (h) ADR 0013 keeps its original sentences; the installer text is only appended
+if grep -q '^- Out of scope here: the agent program, API routes, UI and installer script\.$' "$root/docs/decisions/0013-host-agent.md"; then
+  pass "ADR 0013 keeps the 'Out of scope here' sentence"
+else
+  fail "ADR 0013 keeps the 'Out of scope here' sentence"
+fi
+
 if [ "$fails" -ne 0 ]; then
   echo "test-install-agent: $fails test(s) failed" >&2
   exit 1
