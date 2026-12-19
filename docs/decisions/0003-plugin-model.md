@@ -38,7 +38,10 @@ Defined in `packages/plugin-sdk` (zod); JSON Schema export in
 `packages/plugin-sdk/schema/manifest.v1.schema.json`. All objects are strict
 (unknown fields are rejected).
 
-- `resources`: `{kind, label, description?}`.
+- `resources`: `{kind, label, description?, category?, sourceLabel?}`.
+  `category` (`workload`, `host`, `network`) files the resource under the
+  matching fixed sidebar section; `sourceLabel` is the label of the plugin's
+  source filter entry there and is only allowed together with `category`.
 - `provides`: `{capability, resources[]}` - only on own resource kinds.
 - `requires`: `{capability, on[]}` - capability needed on (foreign) kinds.
 - `actions`: `id`, `label`, `targets` (own or required kinds), `destructive`
@@ -54,7 +57,11 @@ Defined in `packages/plugin-sdk` (zod); JSON Schema export in
   `network.manage` (change network config of resources).
 - `ui`: `navigation` (id, label, icon from a whitelist, view) and `views`:
   `table` (resource, columns, rowActions), `detail` (resource, sections),
-  `form` (action). No HTML, no external URLs.
+  `form` (action), `logs` (resource, action = stream/log action targeting that
+  resource). A `logs` view is reached from detail/row actions only and must not
+  be referenced by a navigation entry. No HTML, no external URLs.
+- `category`, `sourceLabel` and the `logs` view are additive optional
+  extensions of v1; there is no `manifestVersion` bump.
 - Semantic checks (references exist, no duplicate ids, destructive => confirm)
   run in `parseManifest`; they are not part of the JSON Schema. Cross-plugin
   checks (`requires` resolvable, unique resource ownership) are done by the
