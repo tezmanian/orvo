@@ -1,0 +1,1 @@
+{"data":{"vmid":200,"name":"dns","status":"running","type":"lxc","cpu":0.002,"cpus":1,"mem":134217728,"maxmem":536870912,"swap":0,"maxswap":536870912,"uptime":3600,"ha":{"managed":0}}}

@@ -1,0 +1,5 @@
+{"data":[
+ {"node":"pve2","status":"online","id":"node/pve2","type":"node","level":"","cpu":0.0213,"maxcpu":8,"mem":4294967296,"maxmem":34359738368,"disk":10737418240,"maxdisk":107374182400,"uptime":864000,"ssl_fingerprint":"AA:BB"},
+ {"node":"pve1","status":"online","id":"node/pve1","type":"node","level":"","cpu":0.1,"maxcpu":16,"mem":8589934592,"maxmem":68719476736,"disk":21474836480,"maxdisk":214748364800,"uptime":1728000},
+ {"node":"pve3","status":"offline","id":"node/pve3","type":"node"}
+]}
