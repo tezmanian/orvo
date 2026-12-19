@@ -527,7 +527,7 @@ capability registry yet.
 
 ## Plugin host: process supervision
 
-`apps/api/src/plugins` (ADR 0003, decision record 0013). Enabled plugins with a
+`apps/api/src/plugins` (ADR 0003). Enabled plugins with a
 current approval run as own child processes; the core supervises them and a
 crashing plugin never affects the core. The capability registry and action
 calls come in later parts.
