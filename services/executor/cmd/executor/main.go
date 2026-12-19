@@ -29,6 +29,7 @@ import (
 	"github.com/tezmanian/orvo/services/executor/internal/credactions"
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
 	"github.com/tezmanian/orvo/services/executor/internal/docker"
+	"github.com/tezmanian/orvo/services/executor/internal/kubernetes"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/proxmox"
 	"github.com/tezmanian/orvo/services/executor/internal/server"
@@ -103,6 +104,10 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if err := registerProxmox(registry, *dataDir, store, logger); err != nil {
 		// Invalid configuration or a missing vault entry is a start-up error.
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	if err := registerKubernetes(registry, store, *dataDir, logger); err != nil {
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
@@ -236,6 +241,27 @@ func registerProxmox(reg *action.Registry, dataDir string, secrets proxmox.Secre
 		return err
 	}
 	logger.Info("proxmox actions registered", "clusters", len(clusters))
+	return nil
+}
+
+// registerKubernetes loads the cluster configuration (name -> credentialRef)
+// and registers the Kubernetes actions. A missing file means no Kubernetes
+// actions; an invalid file is a start-up error. Kubeconfigs are read from the
+// credential store per call, so an unreachable cluster is not a start-up error.
+func registerKubernetes(reg *action.Registry, store *credstore.Store, dataDir string, logger *slog.Logger) error {
+	path := kubernetes.ConfigPath(dataDir)
+	clusters, found, err := kubernetes.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		logger.Info("no kubernetes configuration found, kubernetes actions are disabled", "path", path)
+		return nil
+	}
+	if err := kubernetes.Register(reg, clusters, store); err != nil {
+		return err
+	}
+	logger.Info("kubernetes actions registered", "clusters", len(clusters))
 	return nil
 }
 
