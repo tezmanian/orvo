@@ -1,0 +1,11 @@
+{
+  "meta": {"rc": "ok"},
+  "data": [
+    {"_id": "d1", "name": "AP Wohnzimmer", "model": "U7PG2", "ip": "192.168.1.10", "mac": "aa:bb:cc:00:00:01",
+     "state": 1, "uptime": 86400, "version": "6.6.77", "x_authkey": "device-secret-key", "x_ssh_password": "hunter2",
+     "adopted": true, "type": "uap"},
+    {"_id": "d2", "name": "Switch Keller", "model": "USW24P", "ip": "192.168.1.11", "mac": "aa:bb:cc:00:00:02",
+     "state": 0, "version": "7.0.50"},
+    {"_id": "d3", "model": "UDMPRO", "mac": "aa:bb:cc:00:00:03", "state": 99, "uptime": 12.7, "version": "4.0.6"}
+  ]
+}
