@@ -116,3 +116,31 @@ export function describeCredentialError(error: unknown): string {
   }
   return describeError(error);
 }
+
+const DOCKER_STATUS_MESSAGES: Record<number, string> = {
+  400: 'The request was invalid.',
+  403: 'You are not allowed to do this.',
+  404: 'The Docker host or container was not found.',
+  409: 'The confirmation is missing, expired or already used. Try again.',
+  429: 'Too many requests or open log streams. Try again shortly.',
+  502: 'The executor or Docker could not process the request.',
+  504: 'The executor did not answer in time.',
+};
+
+/**
+ * Like `describeError`, with fixed texts for the Docker endpoints. Never echoes
+ * request data, confirmation tokens, server messages or log lines.
+ */
+export function describeDockerError(error: unknown): string {
+  if (error instanceof RateLimitedError) {
+    return DOCKER_STATUS_MESSAGES[429]!;
+  }
+  if (error instanceof ApiError && !(error instanceof UnauthenticatedError)) {
+    const message = DOCKER_STATUS_MESSAGES[error.status];
+    if (message !== undefined) return message;
+  }
+  if (error instanceof Error && error.name === 'InvalidDockerTargetError') {
+    return 'The Docker host or container name is invalid.';
+  }
+  return describeError(error);
+}
