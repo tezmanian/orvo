@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   CORE_METHODS,
+  MAX_INVOKE_RESULT_BYTES,
+  PLUGIN_METHODS,
+  PROTOCOL_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
+  executorInvokeParamsSchema,
+  invokeParamsSchema,
+  invokeResultSchema,
   isCoreMethod,
+  isPluginMethod,
   parseMessage,
 } from './protocol.js';
 
@@ -35,7 +42,13 @@ describe('parseMessage', () => {
 
 describe('method whitelist', () => {
   it('contains only lifecycle methods and no exec or http method', () => {
-    expect([...CORE_METHODS]).toEqual(['core.handshake', 'core.health', 'core.shutdown']);
+    expect([...CORE_METHODS]).toEqual([
+      'core.handshake',
+      'core.health',
+      'core.shutdown',
+      'plugin.invoke',
+    ]);
+    expect([...PLUGIN_METHODS]).toEqual(['core.executor.invoke']);
     for (const method of CORE_METHODS) expect(method).not.toMatch(/exec|http|shell|command|fetch/);
   });
 
@@ -49,5 +62,63 @@ describe('method whitelist', () => {
   it('supports the current manifest version', () => {
     expect(SUPPORTED_MANIFEST_VERSIONS).toContain(1);
     expect(SUPPORTED_MANIFEST_VERSIONS).not.toContain(0);
+  });
+});
+
+describe('invoke schemas', () => {
+  const invoke = {
+    invokeId: 'abc-123',
+    action: 'inspect',
+    resourceKind: 'docker.container',
+    resourceId: 'local:abc',
+    input: { note: 'x' },
+  };
+
+  it('uses a new protocol version and knows the one plugin method', () => {
+    expect(PROTOCOL_VERSION).toBe(2);
+    expect(isPluginMethod('core.executor.invoke')).toBe(true);
+    for (const m of ['core.health', 'exec', 'docker.container.stop', '']) {
+      expect(isPluginMethod(m)).toBe(false);
+    }
+    expect([...PLUGIN_METHODS]).toHaveLength(1);
+  });
+
+  it('accepts valid plugin.invoke params and rejects unknown fields or bad ids', () => {
+    expect(invokeParamsSchema.safeParse(invoke).success).toBe(true);
+    expect(invokeParamsSchema.safeParse({ ...invoke, extra: 1 }).success).toBe(false);
+    expect(invokeParamsSchema.safeParse({ ...invoke, resourceId: '../x' }).success).toBe(false);
+    expect(invokeParamsSchema.safeParse({ ...invoke, resourceId: 'a'.repeat(101) }).success).toBe(
+      false,
+    );
+    expect(invokeParamsSchema.safeParse({ ...invoke, input: 'x' }).success).toBe(false);
+  });
+
+  it('limits the size of a plugin.invoke result', () => {
+    expect(invokeResultSchema.safeParse({ data: { a: 1 } }).success).toBe(true);
+    expect(
+      invokeResultSchema.safeParse({ data: { a: 'x'.repeat(MAX_INVOKE_RESULT_BYTES) } }).success,
+    ).toBe(false);
+    expect(invokeResultSchema.safeParse({ other: 1 }).success).toBe(false);
+  });
+
+  it('accepts only fixed executor actions with strict arguments', () => {
+    const call = {
+      invokeId: 'i1',
+      action: 'docker.container.stop',
+      host: 'local',
+      args: { id: 'a1' },
+    };
+    expect(executorInvokeParamsSchema.safeParse(call).success).toBe(true);
+    expect(executorInvokeParamsSchema.parse({ ...call, args: undefined }).args).toEqual({});
+    for (const bad of [
+      { ...call, action: 'docker.container.exec' },
+      { ...call, action: 'http.request' },
+      { ...call, host: '../etc' },
+      { ...call, user: 'admin' },
+      { ...call, args: { id: 'a1', cmd: 'sh' } },
+      { ...call, args: { id: '; rm' } },
+    ]) {
+      expect(executorInvokeParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
   });
 });

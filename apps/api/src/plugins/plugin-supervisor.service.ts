@@ -18,7 +18,13 @@ import {
   PluginStartRefused,
   type PluginSpawner,
 } from './plugin-process.js';
-import { MAX_MESSAGE_BYTES, healthResultSchema } from './rpc/protocol.js';
+import {
+  type InvokeParams,
+  type InvokeResult,
+  MAX_MESSAGE_BYTES,
+  healthResultSchema,
+  invokeResultSchema,
+} from './rpc/protocol.js';
 import { RpcError, RpcTransport, performHandshake } from './rpc/transport.js';
 import { SCHEDULER, type Scheduler, type TimerHandle } from './scheduler.js';
 
@@ -92,6 +98,23 @@ interface Runner {
   pendingStop?: Promise<void>;
 }
 
+/** Why `PluginSupervisorService.invoke` failed; never carries plugin-supplied text. */
+export type PluginInvokeFailure = 'plugin_unavailable' | 'plugin_error' | 'plugin_timeout';
+
+export class PluginInvokeError extends Error {
+  constructor(readonly kind: PluginInvokeFailure) {
+    super(kind);
+    this.name = 'PluginInvokeError';
+  }
+}
+
+/** Answers `core.executor.invoke` and friends; `pluginId` is the connection's identity. */
+export type PluginRequestHandler = (
+  pluginId: string,
+  method: string,
+  params: unknown,
+) => Promise<unknown>;
+
 const ACTIVE: readonly PluginRuntimeState[] = ['starting', 'running', 'unhealthy', 'backoff'];
 
 function samePermissions(a: readonly string[], b: readonly string[]): boolean {
@@ -132,6 +155,8 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
   private reconcileChain: Promise<void> = Promise.resolve();
   private unsubscribe: (() => void) | undefined;
   private shuttingDown = false;
+  private readonly statusListeners = new Set<() => void>();
+  private requestHandler: PluginRequestHandler | undefined;
 
   constructor(
     @Inject(APP_CONFIG) private readonly appConfig: AppConfig,
@@ -154,6 +179,59 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
     await this.reconcileChain;
     await Promise.all([...this.runners.keys()].map((id) => this.stop(id, 'shutdown')));
     await Promise.all([...this.background]);
+  }
+
+  /**
+   * Called after every runtime status change (start, stop, unhealthy, backoff,
+   * failed), so the capability registry can follow. Listener errors are swallowed.
+   */
+  onStatusChange(listener: () => void): () => void {
+    this.statusListeners.add(listener);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  /** Sets the handler for requests plugins send to the core (the executor broker). */
+  setPluginRequestHandler(handler: PluginRequestHandler | undefined): void {
+    this.requestHandler = handler;
+  }
+
+  /**
+   * Sends `plugin.invoke` to a running plugin. Fails with `plugin_unavailable`
+   * in any other status; failures never carry plugin-supplied text.
+   */
+  async invoke(id: string, params: InvokeParams, timeoutMs: number): Promise<InvokeResult> {
+    const runner = this.runners.get(id);
+    const transport = runner?.transport;
+    if (!runner || runner.status !== 'running' || !transport) {
+      throw new PluginInvokeError('plugin_unavailable');
+    }
+    let raw: unknown;
+    try {
+      raw = await transport.request('plugin.invoke', params, timeoutMs);
+    } catch (error) {
+      if (error instanceof RpcError && error.kind === 'timeout') {
+        throw new PluginInvokeError('plugin_timeout');
+      }
+      if (error instanceof RpcError && error.kind === 'closed') {
+        throw new PluginInvokeError('plugin_unavailable');
+      }
+      throw new PluginInvokeError('plugin_error');
+    }
+    const parsed = invokeResultSchema.safeParse(raw);
+    if (!parsed.success) throw new PluginInvokeError('plugin_error');
+    return parsed.data;
+  }
+
+  private setStatus(runner: Runner, status: PluginRuntimeState): void {
+    if (runner.status === status) return;
+    runner.status = status;
+    for (const listener of this.statusListeners) {
+      try {
+        listener();
+      } catch {
+        // Listeners must not influence the supervisor.
+      }
+    }
   }
 
   /** Runtime status of one plugin (`stopped` if it never ran). */
@@ -207,7 +285,7 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
       } catch (error) {
         this.logger.warn(`Plugin stop failed: ${errorName(error)}`);
       }
-      runner.status = 'stopped';
+      this.setStatus(runner, 'stopped');
       runner.pendingStop = undefined;
       if (wasActive) await this.record('plugin.stop', id, 'success', { reason });
     })();
@@ -275,7 +353,7 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
 
   private launchNew(runner: Runner, manifest: PluginManifest): void {
     const gen = ++runner.gen;
-    runner.status = 'starting';
+    this.setStatus(runner, 'starting');
     runner.misses = 0;
     this.track(this.launch(runner, gen, manifest));
   }
@@ -309,6 +387,11 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
     });
     runner.proc = proc;
     runner.transport = transport;
+    transport.setRequestHandler((method, params) => {
+      const handler = this.requestHandler;
+      if (!handler || runner.gen !== gen) return Promise.reject(new Error('unavailable'));
+      return handler(runner.id, method, params);
+    });
     proc.onExit((info) =>
       this.fail(
         runner,
@@ -337,7 +420,7 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
       return;
     }
     if (runner.gen !== gen) return;
-    runner.status = 'running';
+    this.setStatus(runner, 'running');
     runner.startedAt = this.clock.now().getTime();
     runner.misses = 0;
     await this.record('plugin.start', runner.id, 'success', { restarts: runner.restartCount });
@@ -365,7 +448,7 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
     } catch (error) {
       if (runner.gen !== gen) return;
       runner.misses++;
-      runner.status = 'unhealthy';
+      this.setStatus(runner, 'unhealthy');
       if (runner.misses >= this.config.healthMissesBeforeRestart) {
         const kind =
           error instanceof RpcError && error.kind === 'timeout'
@@ -379,7 +462,7 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
     }
     if (runner.gen !== gen) return;
     runner.misses = 0;
-    runner.status = 'running';
+    this.setStatus(runner, 'running');
     if (this.isStable(runner)) runner.failures = 0;
     this.scheduleHealth(runner, gen);
   }
@@ -418,14 +501,14 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
     this.track(this.record('plugin.failure', runner.id, 'failure', { kind, attempt, ...details }));
 
     if (options.permanent || attempt >= this.config.maxFailures) {
-      runner.status = 'failed';
+      this.setStatus(runner, 'failed');
       runner.nextRetryAt = null;
       this.track(this.record('plugin.failed', runner.id, 'failure', { kind, attempts: attempt }));
       return;
     }
     const base = Math.min(this.config.backoffBaseMs * 2 ** (attempt - 1), this.config.backoffMaxMs);
     const delay = base + Math.max(0, this.config.jitter(base));
-    runner.status = 'backoff';
+    this.setStatus(runner, 'backoff');
     runner.nextRetryAt = new Date(this.clock.now().getTime() + delay);
     runner.timer = this.scheduler.setTimeout(() => this.track(this.retry(runner, next)), delay);
   }
@@ -442,7 +525,7 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
     if (runner.gen !== gen) return;
     if (!manifest) {
       // Disabled or no longer approved while waiting.
-      runner.status = 'stopped';
+      this.setStatus(runner, 'stopped');
       runner.nextRetryAt = null;
       return;
     }

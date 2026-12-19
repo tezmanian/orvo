@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { lstat, realpath } from 'node:fs/promises';
 import { join, sep } from 'node:path';
+import { PROTOCOL_VERSION } from './rpc/protocol.js';
 import { type RpcChannel } from './rpc/transport.js';
 
 /** Injection token for the process spawner. */
@@ -68,7 +69,7 @@ export function buildPluginEnv(
     if (value !== undefined) env[name] = value;
   }
   env['ORVO_PLUGIN_ID'] = pluginId;
-  env['ORVO_PLUGIN_PROTOCOL'] = '1';
+  env['ORVO_PLUGIN_PROTOCOL'] = String(PROTOCOL_VERSION);
   return env;
 }
 
