@@ -177,15 +177,27 @@ export const EXECUTOR_ACTIONS = [
   'docker.container.start',
   'docker.container.stop',
   'docker.container.restart',
+  'unifi.site.list',
+  'unifi.device.list',
+  'unifi.client.list',
+  'unifi.device.restart',
 ] as const;
 export type ExecutorAction = (typeof EXECUTOR_ACTIONS)[number];
 
 const hostPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const containerPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
+/** UniFi site name; same pattern as the executor. */
+export const sitePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+/** Six hex pairs separated by `:`; upper case is accepted and lower-cased once, here. */
+export const macPattern = /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/;
+
+const DOCKER_ACTIONS: readonly string[] = EXECUTOR_ACTIONS.filter((a) => a.startsWith('docker.'));
 
 /**
  * `core.executor.invoke` params. The plugin never names a user or a plugin:
  * the actor comes from the invoke context, the plugin from the connection.
+ * Which `args` fields are allowed depends on the action family: Docker actions
+ * take `id`/`all` only, UniFi actions `site`/`mac` only.
  */
 export const executorInvokeParamsSchema = z
   .object({
@@ -193,9 +205,28 @@ export const executorInvokeParamsSchema = z
     action: z.enum(EXECUTOR_ACTIONS),
     host: z.string().regex(hostPattern),
     args: z
-      .object({ id: z.string().regex(containerPattern).optional(), all: z.boolean().optional() })
+      .object({
+        id: z.string().regex(containerPattern).optional(),
+        all: z.boolean().optional(),
+        site: z.string().regex(sitePattern).optional(),
+        mac: z
+          .string()
+          .regex(macPattern)
+          .transform((v) => v.toLowerCase())
+          .optional(),
+      })
       .strict()
       .default({}),
   })
-  .strict();
+  .strict()
+  .superRefine((value, ctx) => {
+    const foreign = DOCKER_ACTIONS.includes(value.action)
+      ? (['site', 'mac'] as const)
+      : (['id', 'all'] as const);
+    for (const field of foreign) {
+      if (value.args[field] !== undefined) {
+        ctx.addIssue({ code: 'custom', path: ['args', field], message: 'not allowed here' });
+      }
+    }
+  });
 export type ExecutorInvokeParams = z.infer<typeof executorInvokeParamsSchema>;

@@ -121,4 +121,67 @@ describe('invoke schemas', () => {
       expect(executorInvokeParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
     }
   });
+
+  describe('UniFi actions', () => {
+    const base = { invokeId: 'i1', host: 'home' };
+    const mac = 'aa:bb:cc:dd:ee:01';
+
+    it('accepts the four UniFi actions with site/mac and lower-cases the mac', () => {
+      for (const [action, args] of [
+        ['unifi.site.list', {}],
+        ['unifi.device.list', { site: 'default' }],
+        ['unifi.client.list', { site: 'default' }],
+        ['unifi.device.restart', { site: 'default', mac }],
+      ] as const) {
+        expect(executorInvokeParamsSchema.safeParse({ ...base, action, args }).success).toBe(true);
+      }
+      const upper = executorInvokeParamsSchema.parse({
+        ...base,
+        action: 'unifi.device.restart',
+        args: { site: 'default', mac: 'AA:BB:CC:DD:EE:01' },
+      });
+      expect(upper.args.mac).toBe(mac);
+    });
+
+    it('rejects unknown fields, invalid site/mac and Docker fields', () => {
+      for (const [action, args] of [
+        ['unifi.device.list', { site: '../x' }],
+        ['unifi.device.list', { site: '' }],
+        ['unifi.device.restart', { site: 'default', mac: 'aabbccddee01' }],
+        ['unifi.device.restart', { site: 'default', mac: 'aa:bb:cc:dd:ee' }],
+        ['unifi.device.restart', { site: 'default', mac: 'zz:bb:cc:dd:ee:01' }],
+        ['unifi.device.list', { site: 'default', cmd: 'x' }],
+        ['unifi.device.list', { site: 'default', id: 'c1' }],
+        ['unifi.site.list', { all: true }],
+      ] as const) {
+        expect(
+          executorInvokeParamsSchema.safeParse({ ...base, action, args }).success,
+          JSON.stringify({ action, args }),
+        ).toBe(false);
+      }
+    });
+
+    it('rejects UniFi fields on Docker actions and keeps Docker calls unchanged', () => {
+      for (const args of [{ site: 'default' }, { id: 'c1', mac }]) {
+        expect(
+          executorInvokeParamsSchema.safeParse({ ...base, action: 'docker.container.start', args })
+            .success,
+        ).toBe(false);
+      }
+      expect(
+        executorInvokeParamsSchema.parse({
+          ...base,
+          action: 'docker.container.list',
+          args: { all: true },
+        }),
+      ).toEqual({ ...base, action: 'docker.container.list', args: { all: true } });
+      expect(
+        executorInvokeParamsSchema.parse({
+          ...base,
+          action: 'docker.container.inspect',
+          args: { id: 'c1' },
+        }),
+      ).toEqual({ ...base, action: 'docker.container.inspect', args: { id: 'c1' } });
+    });
+  });
 });

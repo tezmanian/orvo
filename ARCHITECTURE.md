@@ -898,8 +898,9 @@ audit entry is the only log entry.
 
 Parts 1 and 2 of the UniFi plugin: the executor can read sites, devices and
 clients of a local UniFi Network controller or UniFi OS console and restart a
-device (destructive, confirmed, audited). The API and the plugin follow in
-later tickets. Package: `services/executor/internal/unifi`
+device (destructive, confirmed, audited). The API broker
+(`core.executor.invoke`, see Plugin host) passes these four actions on to
+plugins; the plugin itself follows in a later ticket. Package: `services/executor/internal/unifi`
 (standard library only).
 
 **Configuration.** Named controllers come from `<data-dir>/unifi.json`
@@ -983,7 +984,8 @@ tokens or passwords (Go `url.Error` texts are not forwarded).
 
 `services/executor/internal/kubernetes` reads existing clusters (for example
 k3s). There is no provisioning, no manifest apply and no exec into pods.
-Decisions: [ADR 0015](docs/decisions/0015-kubernetes-access.md).
+Decisions: [ADR 0015](docs/decisions/0015-kubernetes-access.md),
+[ADR 0016](docs/decisions/0016-kubernetes-mutations-and-log-streaming.md).
 
 **Credentials stay in the executor.** The cluster credential is a credential of
 type `kubeconfig` in the credential store (ADR 0002). API, web and plugins only
@@ -1007,19 +1009,40 @@ Authentication is a bearer `token` or `client-certificate-data` plus
 `client-key-data` (exactly one).
 
 **Client.** Standard library only. TLS >= 1.2 with the CA from the kubeconfig,
-no proxy from the environment, no redirects. The method is fixed to GET and the
-path must match a fixed allowlist (`/api/v1/namespaces`,
+no proxy from the environment, no redirects. Requests must match a fixed
+allowlist of full (method, path) pairs ([ADR 0016](docs/decisions/0016-kubernetes-mutations-and-log-streaming.md)):
+GET `/api/v1/namespaces`,
 `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets,daemonsets}`,
-`/api/v1/namespaces/{ns}/pods`); a test pins it. Limits: 4 MiB per response,
+`/api/v1/namespaces/{ns}/pods` and `/api/v1/namespaces/{ns}/pods/{pod}/log`;
+PATCH `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets,daemonsets}/{name}`
+and `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets}/{name}/scale`.
+A test pins the table. PATCH is never retried. Limits: 4 MiB per response,
 request timeout (default 10 s, max 120 s), `limit=500` and at most 500 entries
 per list (`truncated` flag).
 
-**Actions** (all `viewer`, target = cluster name):
+**Actions** (target = cluster name):
 
-- `k8s.namespace.list` (no params) -> `{namespaces, truncated}`
-- `k8s.workload.list` (`namespace`: DNS-1123 label, max 63; `kind`:
+- `k8s.namespace.list` (viewer, no params) -> `{namespaces, truncated}`
+- `k8s.workload.list` (viewer; `namespace`: DNS-1123 label, max 63; `kind`:
   `deployment`, `statefulset` or `daemonset`) -> `{workloads, truncated}`
-- `k8s.pod.list` (`namespace`) -> `{pods, truncated}`
+- `k8s.pod.list` (viewer; `namespace`) -> `{pods, truncated}`
+- `k8s.pod.logs` (viewer, streaming via `POST /actions/stream`; `namespace`,
+  `pod`, optional `container`, `follow`, `tail` 0..5000 default 100, `since`
+  seconds up to 7 days). Executor limits: 5 min, 16 MiB, 64 KiB per line.
+  Frames carry the timestamp separately; lines are never logged. Audit:
+  `stream_start` / `stream_end`.
+- `k8s.workload.restart` (operator, destructive, confirmation token; `namespace`,
+  `kind`, `name`) -> `{kind, namespace, name, restartedAt}`. Fixed strategic
+  merge patch that sets only the pod template annotation
+  `kubectl.kubernetes.io/restartedAt`.
+- `k8s.workload.scale` (operator, destructive, confirmation token; `namespace`,
+  `kind` deployment or statefulset, `name`, `replicas` 0..50) ->
+  `{kind, namespace, name, replicas}`. Fixed merge patch `{"spec":{"replicas":N}}`
+  on the scale subresource.
+
+Needed Kubernetes RBAC besides the read rights: `get` on `pods/log`, `patch` on
+`deployments`, `statefulsets`, `daemonsets` and on `deployments/scale`,
+`statefulsets/scale`.
 
 Results are small DTOs (name, namespace, replicas/ready, phase, restarts,
 node, `createdAt`); raw Kubernetes JSON, env and annotations never leave the
@@ -1173,7 +1196,12 @@ resourceId, input }` -> `{ data? }` (result at most 32 KiB). `invokeId` is the
   correlation id of this user call.
 - **`core.executor.invoke`** (plugin -> core, `ExecutorBroker`): `{ invokeId,
 action, host, args }` with `action` from the fixed list
-  `docker.container.{list,inspect,start,stop,restart}`; strict schema. The core
+  `docker.container.{list,inspect,start,stop,restart}` and
+  `unifi.{site.list,device.list,client.list,device.restart}`; strict schema.
+  `args` is checked per action family: Docker actions take `id`/`all` only,
+  UniFi actions `site`/`mac` only (the other family's fields are rejected).
+  `mac` is six hex pairs separated by `:`; it is lower-cased once at parsing, so
+  confirmation token request and action carry identical params. The core
   accepts it only while the user invoke named by `invokeId` of the same plugin is in
   flight; the actor (user id, role) always comes from that invoke, never from the
   plugin. The plugin needs the approved permission `executor.invoke`. Scope: a
@@ -1186,11 +1214,23 @@ action, host, args }` with `action` from the fixed list
   mapped to `executor_error:<code>` (fixed codes, no executor text). All calls go
   through `ExecutorClient`; the plugin holds no credentials (ADR 0002).
   `container.exec` is a capability only and has no executor action.
+  A resource of kind `unifi.device` has the id `<endpoint>:<site>:<mac>`
+  (endpoint and site contain no `:`); `host` is the executor's UniFi endpoint
+  name. Scope: `host` must be the endpoint of the resource; `unifi.site.list`
+  only there; `unifi.device.list`/`unifi.client.list` only with `site` equal to
+  the site of the resource (a missing `site` is `invalid_args`, never the
+  executor's `default`); `unifi.device.restart` only for the resource's own
+  `site` and `mac`, only if the invoked action is `destructive` and the user
+  sent `confirm: true`. The core requests the token itself
+  (`requestUnifiRestartConfirmation`) and passes it only to the executor; it is
+  never part of the plugin reply, an error text, a log line or an audit entry.
+  Docker actions on a `unifi.device` resource and the reverse are
+  `out_of_scope`.
 - **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
   target = plugin id, details: action id, resource kind/id, result or rejection
   reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`
   for every broker write and every broker refusal (executor action, host,
-  container id, reason). The invoke route uses `@SkipAudit` because the
+  container id or site/mac, reason). The invoke route uses `@SkipAudit` because the
   service writes these entries itself. Input values are never audited. A failed audit write is
   logged and does not fail the call (fail open, ADR 0012).
 

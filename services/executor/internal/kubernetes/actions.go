@@ -12,12 +12,15 @@ import (
 
 // Action names.
 const (
-	ActionNamespaceList = "k8s.namespace.list"
-	ActionWorkloadList  = "k8s.workload.list"
-	ActionPodList       = "k8s.pod.list"
+	ActionNamespaceList   = "k8s.namespace.list"
+	ActionWorkloadList    = "k8s.workload.list"
+	ActionPodList         = "k8s.pod.list"
+	ActionPodLogs         = "k8s.pod.logs"
+	ActionWorkloadRestart = "k8s.workload.restart"
+	ActionWorkloadScale   = "k8s.workload.scale"
 )
 
-// Workload kinds accepted by k8s.workload.list.
+// Workload kinds accepted by the workload actions.
 const (
 	KindDeployment  = "deployment"
 	KindStatefulSet = "statefulset"
@@ -26,6 +29,9 @@ const (
 
 // namespaceRE is a DNS-1123 label (Kubernetes namespace names).
 var namespaceRE = regexp.MustCompile(`^` + nsPattern + `$`)
+
+// nameRE is a DNS-1123 subdomain (pod and workload names).
+var nameRE = regexp.MustCompile(`^` + namePattern + `$`)
 
 // workloadResources maps a kind to its API resource name.
 var workloadResources = map[string]string{
@@ -56,6 +62,7 @@ func Register(reg *action.Registry, clusters []Cluster, creds Credentials) error
 		return openCluster(cl, creds)
 	}
 	nsField := action.Field{Name: "namespace", Type: action.String, Required: true, MinLen: 1, MaxLen: 63, Pattern: namespaceRE}
+	nameField := action.Field{Name: "name", Type: action.String, Required: true, MinLen: 1, MaxLen: maxNameLen, Pattern: nameRE}
 	specs := []action.Spec{
 		{
 			Name:    ActionNamespaceList,
@@ -96,6 +103,75 @@ func Register(reg *action.Registry, clusters []Cluster, creds Credentials) error
 				}
 				defer c.Close()
 				return c.ListPods(ctx, call.Params.String("namespace"))
+			},
+		},
+		{
+			Name:        ActionWorkloadRestart,
+			MinRole:     action.RoleOperator,
+			Destructive: true,
+			Schema: action.Schema{
+				nsField,
+				{Name: "kind", Type: action.Enum, Required: true, Enum: []string{KindDeployment, KindStatefulSet, KindDaemonSet}},
+				nameField,
+			},
+			Handler: func(ctx context.Context, call action.Call) (any, error) {
+				c, err := open(call)
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.RestartWorkload(ctx, call.Params.String("namespace"), call.Params.String("kind"), call.Params.String("name"))
+			},
+		},
+		{
+			Name:        ActionWorkloadScale,
+			MinRole:     action.RoleOperator,
+			Destructive: true,
+			Schema: action.Schema{
+				nsField,
+				// DaemonSets have no scale subresource.
+				{Name: "kind", Type: action.Enum, Required: true, Enum: []string{KindDeployment, KindStatefulSet}},
+				nameField,
+				{Name: "replicas", Type: action.Int, Required: true, Min: 0, Max: maxScaleReplicas},
+			},
+			Handler: func(ctx context.Context, call action.Call) (any, error) {
+				c, err := open(call)
+				if err != nil {
+					return nil, err
+				}
+				defer c.Close()
+				return c.ScaleWorkload(ctx, call.Params.String("namespace"), call.Params.String("kind"), call.Params.String("name"), call.Params.Int("replicas"))
+			},
+		},
+		{
+			// Logs may contain secrets; the viewer role is the same decision as
+			// for docker.container.logs (ADR 0016).
+			Name:    ActionPodLogs,
+			MinRole: action.RoleViewer,
+			Schema: action.Schema{
+				nsField,
+				{Name: "pod", Type: action.String, Required: true, MinLen: 1, MaxLen: maxNameLen, Pattern: nameRE},
+				{Name: "container", Type: action.String, MinLen: 1, MaxLen: 63, Pattern: namespaceRE},
+				{Name: "follow", Type: action.Bool},
+				{Name: "tail", Type: action.Int, Min: 0, Max: maxLogTail},
+				{Name: "since", Type: action.Int, Min: 0, Max: maxLogSince},
+			},
+			StreamHandler: func(ctx context.Context, call action.Call, w action.StreamWriter) (string, error) {
+				c, err := open(call)
+				if err != nil {
+					return "", err
+				}
+				defer c.Close()
+				opts := LogOptions{
+					Container: call.Params.String("container"),
+					Follow:    call.Params.Bool("follow"),
+					Tail:      defaultLogTail,
+					Since:     call.Params.Int("since"),
+				}
+				if _, ok := call.Params["tail"]; ok {
+					opts.Tail = call.Params.Int("tail")
+				}
+				return c.StreamLogs(ctx, call.Params.String("namespace"), call.Params.String("pod"), opts, w)
 			},
 		},
 	}
