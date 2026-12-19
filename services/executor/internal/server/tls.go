@@ -63,6 +63,10 @@ func NewTLSConfig(serverCert tls.Certificate, clientCAs *x509.CertPool, revoker 
 		if len(chains) == 0 || len(chains[0]) == 0 {
 			return errors.New("no verified client certificate")
 		}
+		// Agent certificates share the CA but never work on the API listener.
+		if pki.IsAgentCert(chains[0][0]) {
+			return errors.New("agent certificate not valid for the API")
+		}
 		revoked, err := revoker.IsRevoked(chains[0][0])
 		if err != nil {
 			return fmt.Errorf("deny list unavailable: %w", err)
@@ -95,6 +99,11 @@ func identityMiddleware(revoker Revoker, logger *slog.Logger, next http.Handler)
 			return
 		}
 		id := identity.FromCertificate(cert)
+		if id.Type != identity.TypeAPI {
+			logger.Warn("non-API client certificate rejected", "client_cn", id.CommonName, "client_serial", id.Serial)
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "certificate not valid for this endpoint"})
+			return
+		}
 		if revoked {
 			logger.Warn("revoked client certificate rejected", "client_cn", id.CommonName, "client_serial", id.Serial)
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "certificate revoked"})

@@ -36,39 +36,63 @@ func NewDenyList(path string) *DenyList { return &DenyList{path: path} }
 
 // IsRevoked reports whether the certificate's serial is on the deny list.
 func (d *DenyList) IsRevoked(cert *x509.Certificate) (bool, error) {
+	return d.IsSerialRevoked(SerialString(cert))
+}
+
+// IsSerialRevoked reports whether the serial (hex) is on the deny list.
+func (d *DenyList) IsSerialRevoked(serial string) (bool, error) {
 	entries, err := readDenyList(d.path, false)
 	if err != nil {
 		return false, err
 	}
-	serial := SerialString(cert)
+	return containsSerial(entries, serial), nil
+}
+
+func containsSerial(entries []Entry, serial string) bool {
 	for _, e := range entries {
 		if e.Serial == serial {
-			return true, nil
+			return true
 		}
 	}
-	return false, nil
+	return false
 }
 
 // Revoke appends cert to the deny list file (idempotent, atomic, mode 0600).
 func Revoke(path string, cert *x509.Certificate, at time.Time) error {
+	return RevokeSerial(path, SerialString(cert), cert.Subject.CommonName, at)
+}
+
+// RevokeSerial appends a serial (hex) to the deny list file (idempotent,
+// atomic, mode 0600). cn is informational.
+func RevokeSerial(path, serial, cn string, at time.Time) error {
 	revokeMu.Lock()
 	defer revokeMu.Unlock()
 	entries, err := readDenyList(path, true)
 	if err != nil {
 		return err
 	}
-	serial := SerialString(cert)
-	for _, e := range entries {
-		if e.Serial == serial {
-			return nil
-		}
+	if containsSerial(entries, serial) {
+		return nil
 	}
-	entries = append(entries, Entry{Serial: serial, CommonName: cert.Subject.CommonName, RevokedAt: at.UTC()})
+	entries = append(entries, Entry{Serial: serial, CommonName: cn, RevokedAt: at.UTC()})
 	data, err := json.MarshalIndent(denyListFile{Revoked: entries}, "", "  ")
 	if err != nil {
 		return err
 	}
 	return writeFileAtomic(path, append(data, '\n'), fileMode)
+}
+
+// InitDenyList creates an empty deny list at path if none exists (mode 0600).
+// An existing file is left untouched.
+func InitDenyList(path string) error {
+	revokeMu.Lock()
+	defer revokeMu.Unlock()
+	if _, err := os.Lstat(path); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return writeFileAtomic(path, emptyDenyListJSON, fileMode)
 }
 
 func readDenyList(path string, allowMissing bool) ([]Entry, error) {
