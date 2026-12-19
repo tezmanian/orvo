@@ -42,7 +42,8 @@ type SecretSource interface {
 }
 
 // Client is a Proxmox VE API client for one cluster. It has no generic
-// request method: everything goes through get (GET only, fixed paths).
+// request method: reads go through get (GET only, fixed paths), the power
+// actions through post (POST only, fixed status paths, verb allowlist).
 type Client struct {
 	base         string
 	http         *http.Client
@@ -50,6 +51,11 @@ type Client struct {
 	credentialID string
 	timeout      time.Duration
 	maxBody      int64
+
+	// pollInterval and pollDeadline control the UPID task polling of the
+	// power actions (see power.go).
+	pollInterval time.Duration
+	pollDeadline time.Duration
 }
 
 // NewClient builds a client for a validated cluster. It verifies that the
@@ -103,6 +109,8 @@ func NewClient(cl Cluster, secrets SecretSource) (*Client, error) {
 		credentialID: cl.CredentialID,
 		timeout:      cl.timeout(),
 		maxBody:      maxResponseBytes,
+		pollInterval: defaultPollInterval,
+		pollDeadline: defaultPollDeadline,
 	}, nil
 }
 
@@ -231,11 +239,40 @@ func (c *Client) GuestStatus(ctx context.Context, node, typ string, vmid int64) 
 	return out, nil
 }
 
-// get is the only request function of the package. It sends a GET request
-// with the API token, applies timeout and size limit, unwraps {"data": ...}
-// into out and maps failures to action errors. The token and the
-// Authorization header never appear in errors or reasons.
+// get sends a GET request. It is one of two entry points of the package (the
+// other is post); both only build fixed paths.
 func (c *Client) get(ctx context.Context, path string, query url.Values, out any) error {
+	return c.send(ctx, http.MethodGet, path, query, out)
+}
+
+// post starts a guest power operation:
+// POST /nodes/{node}/{qemu|lxc}/{vmid}/status/{start|shutdown|reboot|stop}.
+// It builds the path itself from validated parts and takes no body, no extra
+// parameters and no free path. It is the only function that sends POST and it
+// is never retried. It returns the UPID of the task Proxmox started.
+func (c *Client) post(ctx context.Context, node, typ string, vmid int64, verb string) (string, error) {
+	if !nodeNameRE.MatchString(node) || (typ != TypeQEMU && typ != TypeLXC) || vmid < minVMID || vmid > maxVMID || !powerVerbs[verb] {
+		return "", &action.Error{Code: action.CodeInvalidParams, Message: "invalid guest reference"}
+	}
+	path := "/nodes/" + url.PathEscape(node) + "/" + typ + "/" + strconv.FormatInt(vmid, 10) + "/status/" + verb
+	var upid string
+	if err := c.send(ctx, http.MethodPost, path, nil, &upid); err != nil {
+		var ae *action.Error
+		if errors.As(err, &ae) && ae.Code == action.CodeUpstreamError && strings.Contains(ae.Reason, "rejected the API token") {
+			return "", upstreamError(ae.Reason + "; power actions need the VM.PowerMgmt privilege")
+		}
+		return "", err
+	}
+	if !upidRE.MatchString(upid) {
+		return "", upstreamError("proxmox returned an invalid task id")
+	}
+	return upid, nil
+}
+
+// send sends one request with the API token, applies timeout and size limit,
+// unwraps {"data": ...} into out and maps failures to action errors. The
+// token and the Authorization header never appear in errors or reasons.
+func (c *Client) send(ctx context.Context, method, path string, query url.Values, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -253,7 +290,7 @@ func (c *Client) get(ctx context.Context, path string, query url.Values, out any
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
 	if err != nil {
 		return &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "build request failed"}
 	}

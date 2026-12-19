@@ -15,6 +15,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -69,17 +71,49 @@ type fakeProxmox struct {
 	auths    []string
 	override http.HandlerFunc
 	fixtures map[string][]byte
+	t        *testing.T
+}
+
+// powerPathRE matches the four power endpoints the fake accepts via POST.
+var powerPathRE = regexp.MustCompile(`^/api2/json/nodes/[A-Za-z0-9-]+/(qemu|lxc)/[0-9]+/status/(start|shutdown|reboot|stop)$`)
+
+const (
+	taskStatusPath  = "/api2/json/nodes/pve1/tasks/UPID:pve1:000A1B2C:0123ABCD:67A1B2C3:qmstart:100:orvo@pve!power:/status"
+	taskStatusPath2 = "/api2/json/nodes/pve2/tasks/UPID:pve1:000A1B2C:0123ABCD:67A1B2C3:qmstart:100:orvo@pve!power:/status"
+	qemu100Status   = "/api2/json/nodes/pve1/qemu/100/status/current"
+	lxc200Status    = "/api2/json/nodes/pve2/lxc/200/status/current"
+)
+
+// setFixture replaces the recorded response of a GET path.
+func (f *fakeProxmox) setFixture(path, file string) {
+	b := fixture(f.t, file)
+	f.mu.Lock()
+	f.fixtures[path] = b
+	f.mu.Unlock()
+}
+
+// posts returns the recorded POST requests.
+func (f *fakeProxmox) posts() []string {
+	var out []string
+	for _, r := range f.seen() {
+		if strings.HasPrefix(r, "POST ") {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 func newFakeProxmox(t *testing.T) *fakeProxmox {
 	t.Helper()
-	f := &fakeProxmox{fixtures: map[string][]byte{}}
+	f := &fakeProxmox{fixtures: map[string][]byte{}, t: t}
 	add := func(path, file string) { f.fixtures[path] = fixture(t, file) }
 	add("/api2/json/cluster/status", "cluster_status.json")
 	add("/api2/json/nodes", "nodes.json")
 	add("/api2/json/cluster/resources", "resources_vm.json")
 	add("/api2/json/nodes/pve1/qemu/100/status/current", "guest_status_qemu.json")
 	add("/api2/json/nodes/pve2/lxc/200/status/current", "guest_status_lxc.json")
+	add(taskStatusPath, "task_status_ok.json")
+	add(taskStatusPath2, "task_status_ok.json")
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f
@@ -96,6 +130,15 @@ func (f *fakeProxmox) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodPost && powerPathRE.MatchString(r.URL.Path) && r.URL.RawQuery == "" {
+		if r.Header.Get("Authorization") != "PVEAPIToken="+testSecret {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write(rawBody(`{"data":null}`))
+			return
+		}
+		_, _ = w.Write(fixture(f.t, "power_task_upid.json"))
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -105,7 +148,9 @@ func (f *fakeProxmox) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(rawBody(`{"data":null}`))
 		return
 	}
+	f.mu.Lock()
 	body, ok := f.fixtures[r.URL.Path]
+	f.mu.Unlock()
 	if !ok {
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = w.Write(rawBody(`{"data":null,"message":"no such thing secret-detail"}`))
