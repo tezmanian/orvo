@@ -167,6 +167,9 @@ These rules apply to every feature and every plugin:
   Admins create enrolment tokens, see enrolled agents and revoke them under
   Settings > Agents (admins only, revoking needs a confirmation).
   Lives in `services/agent`; installation: [docs/host-agent.md](docs/host-agent.md).
+- **Plugin management**: admins review requested permissions and approve, enable and
+  disable plugins under Settings > Plugins (approval needs a confirmation dialog
+  that lists the permissions). Plugins do not add sidebar entries.
 - **Resource**: something a plugin manages, e.g. `docker.container`,
   `proxmox.lxc`.
 - **Capability**: something a plugin can do with a resource, e.g.

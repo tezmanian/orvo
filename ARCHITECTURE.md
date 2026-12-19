@@ -44,7 +44,9 @@ reasoning are in [docs/decisions](docs/decisions).
   `GET /api/auth/me` from the server components (`(app)/layout.tsx`, login and
   setup pages). Users with pending TOTP enrolment are sent to `/setup`.
 - **UI**: shadcn/ui components in `src/components/ui`, dark theme by default,
-  sidebar built from `coreNavigation` (passed as props so plugins can extend it).
+  sidebar built from the fixed `coreNavigation` (passed as props). Plugins never
+  append sidebar entries; their views will appear inside the fixed sections or as
+  source filters (decision of #67).
 
 ## Trust boundaries
 
@@ -751,6 +753,18 @@ exist and whether the admin allowed them; it starts no process (see below).
   and new permissions.
 - Scans and admin actions are serialised in the service; state changes are
   compare-and-set in the repository.
+
+**Web.** Settings > Plugins (`/settings/plugins`, admins only, linked from the
+settings overview, not a sidebar entry) lists every plugin with state, process
+status, requested versus approved permissions and errors (manifest errors,
+missing directory, last runtime error). Admins can rescan, approve, deny, enable
+and disable; the actions offered follow the state (`lib/plugins/logic.ts`).
+Approving opens a confirmation dialog that lists the requested permissions and
+sends `POST /api/plugins/:id/approve` with exactly that set only after the
+explicit click; on failure (for example a manifest that changed meanwhile, 409)
+the list is reloaded. Plugin names, versions and errors are foreign input and
+are rendered as text only. Rendering of declarative plugin views is not part of
+this page.
 
 ## Plugin host: process supervision
 

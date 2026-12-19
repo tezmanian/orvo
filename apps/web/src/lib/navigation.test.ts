@@ -5,18 +5,22 @@ describe('isActive', () => {
   const byHref = (href: string) => coreNavigation.find((item) => item.href === href)!;
   const overview = byHref('/');
   const docker = byHref('/docker');
-  const plugins = byHref('/plugins');
   const settings = byHref('/settings');
   const credentials = byHref('/settings/credentials');
 
   it('matches the root only exactly', () => {
     expect(isActive(overview, '/')).toBe(true);
-    expect(isActive(overview, '/plugins')).toBe(false);
+    expect(isActive(overview, '/settings/plugins')).toBe(false);
   });
 
   it('matches nested routes', () => {
-    expect(isActive(plugins, '/plugins/tailscale')).toBe(true);
-    expect(isActive(plugins, '/pluginsx')).toBe(false);
+    expect(isActive(docker, '/docker/x')).toBe(true);
+    expect(isActive(docker, '/dockerx')).toBe(false);
+  });
+
+  it('has no top-level plugin entry; plugins are managed under Settings', () => {
+    expect(coreNavigation.some((item) => item.href.startsWith('/plugins'))).toBe(false);
+    expect(isActive(settings, '/settings/plugins')).toBe(false);
   });
 
   it('has a Docker entry that matches nested routes only below /docker', () => {

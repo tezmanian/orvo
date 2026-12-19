@@ -166,3 +166,23 @@ export function describeAgentError(error: unknown): string {
   }
   return describeError(error);
 }
+
+const PLUGIN_STATUS_MESSAGES: Record<number, string> = {
+  400: 'The request was invalid.',
+  403: 'You are not allowed to manage plugins.',
+  404: 'The plugin no longer exists. Rescan or reload the list.',
+  409: 'The plugin changed or is not in a state that allows this. Reload the list and check it.',
+};
+
+/** Fixed texts for the plugin endpoints; never echoes request data or server messages. */
+export function describePluginError(error: unknown): string {
+  if (
+    error instanceof ApiError &&
+    !(error instanceof RateLimitedError) &&
+    !(error instanceof UnauthenticatedError)
+  ) {
+    const message = PLUGIN_STATUS_MESSAGES[error.status];
+    if (message !== undefined) return message;
+  }
+  return describeError(error);
+}

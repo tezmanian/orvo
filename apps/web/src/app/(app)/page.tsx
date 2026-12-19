@@ -12,7 +12,7 @@ export default function OverviewPage() {
           </CardDescription>
         </CardHeader>
         <CardContent className="text-sm text-muted-foreground">
-          Nothing is connected yet. Plugins will add their views to the navigation.
+          Nothing is connected yet. Plugin views will appear inside the existing sections.
         </CardContent>
       </Card>
     </div>

@@ -6,13 +6,12 @@ export interface NavItem {
 }
 
 /**
- * Static navigation for the skeleton. Once the plugin host exists, plugins will
- * contribute their own entries (see docs/decisions/0003-plugin-model.md).
+ * Fixed navigation. Plugins never append entries; their views will appear inside
+ * the fixed sections or as source filters. Plugin management lives under Settings.
  */
 export const coreNavigation: readonly NavItem[] = [
   { href: '/', label: 'Overview' },
   { href: '/docker', label: 'Docker' },
-  { href: '/plugins', label: 'Plugins' },
   { href: '/settings', label: 'Settings', exact: true },
   { href: '/settings/credentials', label: 'Credentials' },
 ];

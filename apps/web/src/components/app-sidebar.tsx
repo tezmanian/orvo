@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation';
 import { cn } from '@/lib/utils';
 import { isActive, type NavItem } from '@/lib/navigation';
 
-/** Navigation list. Items are props so plugins can contribute entries later. */
+/** Navigation list. Items are props; plugins do not add entries. */
 export function AppSidebar({
   items,
   onNavigate,
