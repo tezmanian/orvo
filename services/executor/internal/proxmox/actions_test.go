@@ -205,10 +205,17 @@ func TestUnknownClusterIsNotFound(t *testing.T) {
 	d, reg, _ := setup(t)
 	for _, name := range reg.Names() {
 		params := ""
-		if name == ActionGuestStatus {
+		if strings.HasPrefix(name, "proxmox.guest.") && name != ActionGuestList {
 			params = `{"node":"pve1","vmid":100,"type":"qemu"}`
 		}
-		_, err := run(d, "viewer", name, "nope", params)
+		if name == ActionGuestShutdown || name == ActionGuestReboot || name == ActionGuestStop {
+			// Destructive actions are stopped by the confirmation check
+			// before the handler resolves the cluster.
+			_, err := run(d, "operator", name, "nope", params)
+			wantCode(t, err, action.CodeConfirmationRequired)
+			continue
+		}
+		_, err := run(d, "operator", name, "nope", params)
 		wantCode(t, err, action.CodeNotFound)
 	}
 }

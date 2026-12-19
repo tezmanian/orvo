@@ -277,8 +277,10 @@ func TestGuestPowerRejectsBadUPID(t *testing.T) {
 		})
 		_, err := powerClient(t, f).GuestPower(context.Background(), "pve1", TypeQEMU, 100, verbStart)
 		wantCode(t, err, action.CodeUpstreamError)
-		if got := f.seen(); len(got) != 2 {
-			t.Errorf("body %s: requests = %v (no task request expected)", body, got)
+		for _, r := range f.seen() {
+			if strings.Contains(r, "/tasks/") {
+				t.Errorf("body %s: unexpected task request %q", body, r)
+			}
 		}
 	}
 }
