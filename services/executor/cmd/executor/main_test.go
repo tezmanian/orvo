@@ -14,6 +14,7 @@ import (
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/proxmox"
+	"github.com/tezmanian/orvo/services/executor/internal/unifi"
 )
 
 func runCmd(args ...string) (int, string, string) {
@@ -210,6 +211,53 @@ func TestRegisterProxmox(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(reg.Names()) != 4 {
+		t.Errorf("actions = %v", reg.Names())
+	}
+}
+
+func TestRegisterUnifiMissingConfig(t *testing.T) {
+	t.Setenv(unifi.ConfigEnv, "")
+	reg := action.NewRegistry()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	if err := registerUnifi(reg, t.TempDir(), nil, logger); err != nil {
+		t.Fatalf("missing file must not be an error: %v", err)
+	}
+	if len(reg.Names()) != 0 {
+		t.Errorf("actions registered without configuration: %v", reg.Names())
+	}
+	if !strings.Contains(logs.String(), "unifi actions are disabled") {
+		t.Errorf("missing info log: %s", logs.String())
+	}
+}
+
+func TestRegisterUnifiInvalidConfigFails(t *testing.T) {
+	t.Setenv(unifi.ConfigEnv, "")
+	dir := t.TempDir()
+	bad := `{"endpoints":[{"name":"main","url":"http://192.168.1.1","credential":"c","variant":"unifios","fingerprintSha256":"` + strings.Repeat("ab", 32) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, unifi.ConfigFile), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	if err := registerUnifi(action.NewRegistry(), dir, nil, logger); err == nil {
+		t.Fatal("invalid configuration must be a start-up error")
+	}
+}
+
+func TestRegisterUnifiValidConfigRegistersActions(t *testing.T) {
+	t.Setenv(unifi.ConfigEnv, "")
+	dir := t.TempDir()
+	good := `{"endpoints":[{"name":"main","url":"https://192.168.1.1","credential":"c","variant":"unifios","fingerprintSha256":"` + strings.Repeat("ab", 32) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, unifi.ConfigFile), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := action.NewRegistry()
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	// The controller is never contacted at start-up.
+	if err := registerUnifi(reg, dir, nil, logger); err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Names()) != 3 {
 		t.Errorf("actions = %v", reg.Names())
 	}
 }
