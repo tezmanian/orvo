@@ -89,6 +89,12 @@ These rules apply to every feature and every plugin:
   (list of metadata, add, replace secret, delete behind a confirmation dialog);
   secret fields are never pre-filled, stored or logged and are cleared after
   submit.
+- **Proxmox read access.** The executor reads Proxmox VE with an API token from
+  the vault (least-privilege role, `docs/proxmox-token-privileges.md`) over TLS
+  with a CA or a pinned SHA-256 fingerprint, never unverified. Four read-only
+  actions (`viewer`): `proxmox.cluster.status`, `proxmox.node.list`,
+  `proxmox.guest.list` (VMs and LXC merged) and `proxmox.guest.status`
+  (ARCHITECTURE.md, "Proxmox integration"). Power actions follow later.
 - **Docker through the API.** `/api/docker/hosts` lists the executor's Docker
   endpoints; containers can be listed and inspected (`viewer`) and started,
   stopped and restarted (`operator`). Stop and restart need a one-time
