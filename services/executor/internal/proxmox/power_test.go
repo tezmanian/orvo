@@ -481,4 +481,3 @@ func TestSourceMethodPostOnlyInPost(t *testing.T) {
 		t.Errorf("MethodPost found %d times, want 1", total)
 	}
 }
-
