@@ -2,14 +2,18 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/tezmanian/orvo/services/executor/internal/action"
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
+	"github.com/tezmanian/orvo/services/executor/internal/proxmox"
 )
 
 func runCmd(args ...string) (int, string, string) {
@@ -130,5 +134,82 @@ func TestServeWithBadKeyFails(t *testing.T) {
 	}
 	if code, _, _ := runCmd("serve", "-data-dir", dir); code != 1 {
 		t.Fatalf("serve with short key = %d, want 1", code)
+	}
+}
+
+func newTestStore(t *testing.T, dir string) *credstore.Store {
+	t.Helper()
+	if code, _, e := runCmd("init", "-data-dir", dir); code != 0 {
+		t.Fatalf("init = %d: %s", code, e)
+	}
+	key, err := credstore.LoadKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := credstore.Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func writeProxmoxConfig(t *testing.T, dir, credID string) {
+	t.Helper()
+	cfg := `{"clusters":[{"name":"lab","host":"pve.lan:8006","credentialId":"` + credID + `","fingerprintSha256":"` + strings.Repeat("ab", 32) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, proxmox.ConfigFile), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegisterProxmox(t *testing.T) {
+	t.Setenv(proxmox.ConfigEnv, "")
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	// No configuration file: no actions, no error.
+	dir := t.TempDir()
+	store := newTestStore(t, dir)
+	reg := action.NewRegistry()
+	if err := registerProxmox(reg, dir, store, logger); err != nil || len(reg.Names()) != 0 {
+		t.Fatalf("without config: err=%v actions=%v", err, reg.Names())
+	}
+
+	// Invalid configuration is a start-up error.
+	if err := os.WriteFile(filepath.Join(dir, proxmox.ConfigFile), []byte(`{"clusters":[{"name":"x"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := registerProxmox(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("invalid configuration accepted")
+	}
+
+	// Missing vault entry is a start-up error.
+	writeProxmoxConfig(t, dir, "missing-entry")
+	if err := registerProxmox(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("missing proxmox.token entry accepted")
+	}
+
+	// Entry of the wrong type is a start-up error.
+	wrong, err := store.Create(credstore.TypeDockerEndpoint, "docker", []byte("something"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProxmoxConfig(t, dir, wrong.ID)
+	if err := registerProxmox(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("wrong credential type accepted")
+	}
+
+	// Valid entry: the four actions are registered; an unreachable cluster is
+	// not a start-up error.
+	const secret = "orvo@pve!monitor=3f2b8c1e-9d4a-4b7e-8a61-5c0d2e7f9a10"
+	meta, err := store.Create(credstore.TypeProxmoxToken, "pve", []byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProxmoxConfig(t, dir, meta.ID)
+	reg = action.NewRegistry()
+	if err := registerProxmox(reg, dir, store, logger); err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Names()) != 4 {
+		t.Errorf("actions = %v", reg.Names())
 	}
 }
