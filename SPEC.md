@@ -149,8 +149,9 @@ These rules apply to every feature and every plugin:
 
 - **Core**: web UI + API + plugin host. Vendor-neutral.
 - **Executor**: Go service that holds credentials and performs actions.
-- **Host agent**: (later) small Go program on a host for things that have no
-  API, e.g. WireGuard configuration.
+- **Host agent**: small Go program on a host for things that have no API, e.g.
+  WireGuard configuration. It connects to the executor itself (mTLS, pull),
+  is enrolled with a one-time token and only runs fixed actions (ADR 0013).
 - **Resource**: something a plugin manages, e.g. `docker.container`,
   `proxmox.lxc`.
 - **Capability**: something a plugin can do with a resource, e.g.

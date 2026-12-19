@@ -4,8 +4,9 @@
 //	                        credential encryption key (existing ones are kept
 //	                        unless -force)
 //	executor rotate-client  issue a new API client certificate, revoke the old
-//	executor serve          run the HTTPS server (default); refuses to start
-//	                        without a valid credential key
+//	executor serve          run the HTTPS server (default); with -agent-listener or
+//	                        ORVO_EXECUTOR_AGENT_ADDR also the host agent listener;
+//	                        refuses to start without a valid credential key
 package main
 
 import (
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/tezmanian/orvo/services/executor/internal/action"
+	"github.com/tezmanian/orvo/services/executor/internal/agentreg"
 	"github.com/tezmanian/orvo/services/executor/internal/audit"
 	"github.com/tezmanian/orvo/services/executor/internal/confirm"
 	"github.com/tezmanian/orvo/services/executor/internal/credactions"
@@ -55,6 +57,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 func runServe(args []string, stderr io.Writer) int {
 	fs, dataDir := newFlagSet("serve", stderr)
+	agentFlag := fs.Bool("agent-listener", false, "enable the host agent listener (default 127.0.0.1:4101; env "+agentreg.AddrEnv+" sets the address and also enables it)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -97,6 +100,23 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
+	// The host agent listener is off unless enabled explicitly (flag or
+	// address); an invalid configuration is a start-up error.
+	agentAddr, agentOn, err := agentreg.ResolveAddr(os.Getenv(agentreg.AddrEnv), *agentFlag, envTrue(os.Getenv(agentreg.AllowLANEnv)))
+	if err != nil {
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	var agentSrv *http.Server
+	if agentOn {
+		agentSrv, err = setupAgents(registry, *dataDir, agentAddr, logger)
+		if err != nil {
+			fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+			return 1
+		}
+	} else {
+		logger.Info("agent listener disabled (set " + agentreg.AddrEnv + " or -agent-listener to enable it)")
+	}
 	confirms := confirm.New()
 	dispatcher := action.NewDispatcher(registry, confirms, audit.New(logger))
 
@@ -106,13 +126,21 @@ func runServe(args []string, stderr io.Writer) int {
 
 	srv := server.NewHTTPServer(addr, server.New(revoker, dispatcher, logger), tlsConfig)
 
-	failed := make(chan error, 1)
+	failed := make(chan error, 2)
 	go func() {
 		logger.Info("executor listening (mTLS, TLS 1.3)", "addr", addr, "version", server.Version)
 		if err := srv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			failed <- err
 		}
 	}()
+	if agentSrv != nil {
+		go func() {
+			logger.Info("agent listener listening (TLS 1.3)", "addr", agentAddr)
+			if err := agentSrv.ListenAndServeTLS("", ""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				failed <- err
+			}
+		}()
+	}
 
 	select {
 	case err := <-failed:
@@ -125,7 +153,41 @@ func runServe(args []string, stderr io.Writer) int {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		logger.Error("shutdown failed", "err", err)
 	}
+	if agentSrv != nil {
+		if err := agentSrv.Shutdown(shutdownCtx); err != nil {
+			logger.Error("agent listener shutdown failed", "err", err)
+		}
+	}
 	return 0
+}
+
+// envTrue reports whether an explicit opt-in variable is set to "true" or "1".
+func envTrue(v string) bool { return v == "true" || v == "1" }
+
+// setupAgents opens the agent registry, registers the agent and host actions
+// and returns the agent HTTP server (not started). The CA key is loaded only
+// inside the registry's signer; it is never passed to handlers.
+func setupAgents(reg *action.Registry, dataDir, addr string, logger *slog.Logger) (*http.Server, error) {
+	agents, err := agentreg.Open(dataDir, nil)
+	if err != nil {
+		return nil, err
+	}
+	units, err := agentreg.LoadAllowlist(agentreg.UnitsPath(dataDir))
+	if err != nil {
+		return nil, err
+	}
+	hub := agentreg.NewHub()
+	svc := &agentreg.Service{Registry: agents, Hub: hub, Units: units}
+	if err := agentreg.Register(reg, svc); err != nil {
+		return nil, err
+	}
+	tlsConfig, err := agentreg.LoadTLSConfig(pki.PKIDir(dataDir), agents)
+	if err != nil {
+		return nil, err
+	}
+	l := agentreg.NewListener(agents, hub, agentreg.ListenerOptions{Audit: audit.New(logger), Logger: logger})
+	logger.Info("agent actions registered", "allowed_units", units.Len())
+	return agentreg.NewHTTPServer(addr, l.Handler(), tlsConfig), nil
 }
 
 // registerDocker loads the Docker endpoint configuration (a stop-gap until the

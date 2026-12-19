@@ -27,6 +27,7 @@ const (
 	EventConfirmation = "confirmation"
 	EventStreamStart  = "stream_start"
 	EventStreamEnd    = "stream_end"
+	EventEnrolment    = "enrolment"
 )
 
 // Entry is one log record.
