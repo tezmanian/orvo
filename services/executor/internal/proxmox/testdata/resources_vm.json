@@ -1,0 +1,6 @@
+{"data":[
+ {"id":"lxc/200","type":"lxc","vmid":200,"name":"dns","node":"pve2","status":"running","cpu":0.002,"maxcpu":1,"mem":134217728,"maxmem":536870912,"disk":1073741824,"maxdisk":8589934592,"uptime":3600,"template":0},
+ {"id":"qemu/100","type":"qemu","vmid":100,"name":"web","node":"pve1","status":"running","cpu":0.05,"maxcpu":4,"mem":2147483648,"maxmem":4294967296,"uptime":7200,"template":0,"netin":1,"netout":2},
+ {"id":"qemu/101","type":"qemu","vmid":101,"name":"backup","node":"pve1","status":"stopped","maxcpu":2,"maxmem":2147483648,"template":0},
+ {"id":"qemu/9000","type":"qemu","vmid":9000,"name":"debian-template","node":"pve2","status":"stopped","maxmem":1073741824,"template":1}
+]}

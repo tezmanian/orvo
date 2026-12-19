@@ -31,6 +31,7 @@ import (
 	"github.com/tezmanian/orvo/services/executor/internal/docker"
 	"github.com/tezmanian/orvo/services/executor/internal/kubernetes"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
+	"github.com/tezmanian/orvo/services/executor/internal/proxmox"
 	"github.com/tezmanian/orvo/services/executor/internal/server"
 	"github.com/tezmanian/orvo/services/executor/internal/unifi"
 )
@@ -99,6 +100,11 @@ func runServe(args []string, stderr io.Writer) int {
 	if err := registerDocker(registry, *dataDir, logger); err != nil {
 		// Invalid integration configuration is a start-up error, never a
 		// silent fallback.
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	if err := registerProxmox(registry, *dataDir, store, logger); err != nil {
+		// Invalid configuration or a missing vault entry is a start-up error.
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
@@ -218,6 +224,28 @@ func registerDocker(reg *action.Registry, dataDir string, logger *slog.Logger) e
 		return err
 	}
 	logger.Info("docker actions registered", "endpoints", len(endpoints))
+	return nil
+}
+
+// registerProxmox loads the Proxmox cluster configuration and registers the
+// read-only Proxmox actions. A missing file means no Proxmox actions. An
+// invalid configuration or a missing or malformed proxmox.token vault entry
+// is a start-up error; an unreachable cluster is not (reported per action).
+// Only the number of clusters is logged.
+func registerProxmox(reg *action.Registry, dataDir string, secrets proxmox.SecretSource, logger *slog.Logger) error {
+	path := proxmox.ConfigPath(dataDir)
+	clusters, found, err := proxmox.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		logger.Info("no proxmox configuration found, proxmox actions are disabled", "path", path)
+		return nil
+	}
+	if err := proxmox.Register(reg, clusters, secrets); err != nil {
+		return err
+	}
+	logger.Info("proxmox actions registered", "clusters", len(clusters))
 	return nil
 }
 

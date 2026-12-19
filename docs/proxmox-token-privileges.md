@@ -1,0 +1,137 @@
+# Proxmox API token and privileges
+
+The executor reads Proxmox VE through its HTTPS API with an **API token**. This
+page describes the least-privilege setup for the read-only actions
+(`proxmox.cluster.status`, `proxmox.node.list`, `proxmox.guest.list`,
+`proxmox.guest.status`). Architecture: see ARCHITECTURE.md, "Proxmox
+integration".
+
+## Privileges needed
+
+| Privilege         | Path | Why                                                              |
+| ----------------- | ---- | ---------------------------------------------------------------- |
+| `Sys.Audit`       | `/`  | Cluster status, node list and node metrics                       |
+| `VM.Audit`        | `/`  | Guest list (`/cluster/resources`) and guest status               |
+| `Datastore.Audit` | `/`  | Not needed by the four actions; add only for later storage views |
+
+`Pool.Audit` is only needed if you want guests to be visible through resource
+pools instead of an ACL on `/`; it is not required for the ACL below.
+
+`Datastore.Audit` is listed for completeness: none of the four actions reads
+storage, so the role below leaves it out (least privilege).
+
+Nothing else is needed. In particular, **do not** grant `VM.PowerMgmt`,
+`VM.Config.*`, `Sys.Modify` or `Sys.PowerMgmt` for this part. Power actions
+(planned for a later part) will need `VM.PowerMgmt` and are documented then.
+
+## Step by step
+
+Run on a Proxmox node as `root` (or an administrator).
+
+1. **Create a role** with the two audit privileges the actions need:
+
+   ```sh
+   pveum role add OrvoReadOnly -privs "Sys.Audit,VM.Audit"
+   ```
+
+2. **Create a user** in the Proxmox realm that owns the token. The user needs no
+   password and cannot log in interactively:
+
+   ```sh
+   pveum user add orvo@pve --comment "Orvo executor (read-only)"
+   ```
+
+3. **Create the API token with privilege separation** (the default). The token
+   then has only the permissions you grant to the token itself, never more than
+   the user:
+
+   ```sh
+   pveum user token add orvo@pve monitor --privsep 1
+   ```
+
+   The secret (a UUID) is shown **once**. Copy it immediately.
+
+4. **Grant the role** on `/` (propagating) to the user and to the token. With
+   privilege separation both ACLs are needed; the effective permission is the
+   intersection:
+
+   ```sh
+   pveum acl modify / --roles OrvoReadOnly --users orvo@pve
+   pveum acl modify / --roles OrvoReadOnly --tokens 'orvo@pve!monitor'
+   ```
+
+   To restrict visibility, grant the role on narrower paths (for example
+   `/vms` or `/nodes/pve1`) instead of `/`. `proxmox.cluster.status` needs
+   `Sys.Audit` on `/nodes` or `/`.
+
+5. **Check** that the token cannot do more than intended:
+
+   ```sh
+   pveum user permissions 'orvo@pve!monitor'
+   ```
+
+## Store the secret in the vault
+
+The secret never goes into a configuration file, the API or a plugin. Store it
+in the executor credential vault as type `proxmox.token` (Settings >
+Credentials, admin only), with exactly this format:
+
+```
+user@realm!tokenname=secret-uuid
+```
+
+For the example above: `orvo@pve!monitor=<uuid>`. The executor sends it as
+`Authorization: PVEAPIToken=user@realm!tokenname=secret-uuid`, reads it from the
+vault for every request (a replaced secret takes effect at once) and never logs
+it. The executor refuses to start if the entry is missing, has another type or
+does not have this format.
+
+Note the vault entry id (`id` in the credentials list); it is the
+`credentialId` in `proxmox.json`.
+
+## Configuration
+
+`<data-dir>/proxmox.json` (override: `ORVO_EXECUTOR_PROXMOX_CONFIG`, mode
+`0600`):
+
+```json
+{
+  "clusters": [
+    {
+      "name": "homelab",
+      "host": "pve1.lan:8006",
+      "credentialId": "<vault entry id>",
+      "caCert": "/etc/orvo/pve-ca.pem",
+      "timeoutSeconds": 10
+    }
+  ]
+}
+```
+
+## TLS: CA or pinned fingerprint
+
+Exactly one of the following is required. There is no option to switch
+certificate verification off.
+
+- **`caCert`** - path to a PEM file with the CA that signed the Proxmox
+  certificate (for example your own CA, or the certificate itself if it is
+  self-signed). The certificate must be valid for the name or IP in `host`.
+  Get a node's certificate with:
+
+  ```sh
+  openssl s_client -connect pve1.lan:8006 -showcerts </dev/null
+  ```
+
+- **`fingerprintSha256`** - the SHA-256 fingerprint of the server's
+  certificate (64 hex digits, colons allowed). The executor then accepts only
+  the connection whose leaf certificate has exactly this fingerprint and does
+  not check names or validity dates. Use this for Proxmox's default
+  self-signed certificate. Get it on the node, or from the web UI (Node >
+  System > Certificates):
+
+  ```sh
+  openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256
+  ```
+
+  Compare it with a trusted source before you pin it. After the certificate is
+  renewed, the fingerprint has to be updated.

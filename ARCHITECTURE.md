@@ -724,6 +724,90 @@ path or action pass-through and no credential in the web app.
   does not buffer SSE and `compress` stays at its default. Compression of
   other responses belongs to the reverse proxy (#23).
 
+## Proxmox integration
+
+`services/executor/internal/proxmox` talks to the Proxmox VE API with the
+standard library only. Part 1 of the integration is read-only: a client and four
+actions. Power actions and the plugin follow in later parts. The API token is a
+credential and therefore lives only in the executor's vault (ADR 0002, 0008,
+0009); the token privileges are documented in
+`docs/proxmox-token-privileges.md`.
+
+**Actions** (all `viewer`, not destructive; the target is the cluster name):
+
+- `proxmox.cluster.status` (no params) -> `{name, clustered, quorate, nodes: [{name, online, local}]}`.
+  A standalone node has `clustered: false` and an empty name.
+- `proxmox.node.list` (no params) -> `{nodes: [{name, status, cpu, maxcpu, mem, maxmem, uptimeSeconds}]}`,
+  sorted by name. Offline nodes report zero metrics.
+- `proxmox.guest.list` (`type`: `qemu`|`lxc`|`all`, `node`: optional) ->
+  `{guests: [{vmid, name, node, type, status, cpu, mem, maxmem, uptimeSeconds, template}]}`.
+  VMs and containers are merged (one call to `/cluster/resources?type=vm`) and
+  sorted by `vmid`.
+- `proxmox.guest.status` (`node`: host name, `vmid`: 100..999999999, `type`:
+  `qemu`|`lxc`; all required) -> `{vmid, name, node, type, status, cpu, cpus, mem, maxmem, uptimeSeconds}`.
+
+Parameter names (`node`, `vmid`, `type`) are fixed here; later parts and the
+plugin manifest reuse them. No action takes a path, URL or command: the client
+has exactly one request function (`get`, GET only, fixed paths below
+`/api2/json`); node names and vmids are validated by the schema, checked again
+and path-escaped.
+
+**DTOs.** Upstream responses are decoded into explicit structs and validated
+(required fields, `type` in `qemu|lxc`, `vmid` in range, status allowlist,
+no negative numbers, 0/1 flags). Unknown fields are ignored and never passed
+on; configuration, cloud-init and similar data are not mapped. A violation is
+`upstream_error`.
+
+**Configuration.** `<data-dir>/proxmox.json` (override:
+`ORVO_EXECUTOR_PROXMOX_CONFIG`). A missing file means no Proxmox actions; an
+invalid file, a missing vault entry, an entry that is not of type
+`proxmox.token` or a malformed secret stops the executor (no silent fallback).
+An unreachable cluster is not a start-up error; it is reported per action.
+Unknown fields are rejected; the file must not be accessible by group/others
+(mode 0600) and holds no secret.
+
+```json
+{
+  "clusters": [
+    {
+      "name": "homelab",
+      "host": "pve1.lan:8006",
+      "credentialId": "<id of a proxmox.token vault entry>",
+      "caCert": "/etc/orvo/pve-ca.pem",
+      "timeoutSeconds": 10
+    }
+  ]
+}
+```
+
+`host` is `host:port` without scheme. `timeoutSeconds` defaults to 10 (max 120).
+The vault secret has the form `user@realm!tokenname=uuid`, is read from the
+vault for every request and sent as `Authorization: PVEAPIToken=...`. It never
+appears in errors, reasons or logs; only the number of clusters is logged at
+start-up.
+
+**TLS.** TLS >= 1.2, no proxy from the environment, redirects are not followed.
+Exactly one of two modes is required per cluster:
+
+- `caCert`: normal verification against the given CA file.
+- `fingerprintSha256`: pinning of the SHA-256 of the server's leaf certificate
+  (64 hex digits, colons allowed), for Proxmox's self-signed certificate. This
+  is the only place that sets `InsecureSkipVerify`, and only together with a
+  `VerifyConnection` callback that compares the fingerprint in constant time on
+  every handshake and fails closed (no certificate or a mismatch is an error).
+  Names and validity dates are not checked in this mode.
+
+There is no option to disable verification.
+
+**Errors and limits.** Unknown cluster or guest (404): `not_found`. Refused
+connection, TLS failure (untrusted CA, wrong fingerprint): `upstream_unavailable`
+(502). Timeout: `upstream_timeout` (504). 401/403 (token or privileges),
+other status codes, redirects, invalid JSON, oversized (> 8 MiB) or invalid
+responses: `upstream_error` (502). External messages are generic; status
+codes and transport details appear only in the action log (`reason`), never
+the token or the request URL. The actions do not change state, so the dispatch
+audit entry is the only log entry.
+
 ## UniFi integration
 
 Part 1 of the UniFi plugin: the executor can read sites, devices and clients
