@@ -655,3 +655,71 @@ func TestTokenBoundToParams(t *testing.T) {
 		t.Fatalf("no params: %v", err)
 	}
 }
+
+func TestAuditDetails(t *testing.T) {
+	f := newFixture(t)
+	handler := func(ctx context.Context, c Call) (any, error) {
+		AddAuditDetail(ctx, "site", "default")
+		AddAuditDetail(ctx, "site", "second-wins-not")
+		AddAuditDetail(ctx, "mac", "aa:bb:cc:00:00:01")
+		AddAuditDetail(ctx, "password", "hunter2")
+		AddAuditDetail(ctx, "extra", strings.Repeat("x", 65))
+		AddAuditDetail(ctx, "mac2", "line\nbreak")
+		return map[string]string{"done": c.Target}, nil
+	}
+	if err := f.reg.Register(Spec{Name: "test.dev.restart", MinRole: RoleOperator, Destructive: true, AuditKeys: []string{"site", "mac", "long", "ctrl"}, Handler: func(ctx context.Context, c Call) (any, error) {
+		AddAuditDetail(ctx, "long", strings.Repeat("x", 65))
+		AddAuditDetail(ctx, "ctrl", "a\nb")
+		return handler(ctx, c)
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reg.Register(Spec{Name: "test.dev.status", MinRole: RoleViewer, Handler: handler}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reg.Register(Spec{Name: "test.dev.badkey", MinRole: RoleViewer, AuditKeys: []string{"Bad Key"}, Handler: handler}); err == nil {
+		t.Fatal("invalid audit key accepted")
+	}
+
+	// Rejected calls carry no details.
+	_, _ = f.d.Execute(context.Background(), env("viewer", "test.dev.restart", "", ""))
+	_, _ = f.d.Execute(context.Background(), env("operator", "test.dev.restart", "", ""))
+	_, _ = f.d.Execute(context.Background(), env("operator", "test.dev.restart", "", "bogus"))
+	if strings.Contains(f.logs.String(), "details") {
+		t.Fatalf("rejected call logged details:\n%s", f.logs)
+	}
+
+	body := `{"user":"u1","role":"operator","action":"test.dev.restart","target":"t1"}`
+	c, err := f.d.HandleConfirmation(context.Background(), strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.logs.Reset()
+	if _, err := f.d.Execute(context.Background(), env("operator", "test.dev.restart", "", c.Token)); err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(f.logs.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	det, _ := m["details"].(map[string]any)
+	if len(det) != 2 || det["site"] != "default" || det["mac"] != "aa:bb:cc:00:00:01" {
+		t.Errorf("details = %v", m["details"])
+	}
+	if strings.Contains(f.logs.String(), "hunter2") {
+		t.Error("undeclared key was logged")
+	}
+
+	// An action without declared keys never logs details.
+	f.logs.Reset()
+	if _, err := f.d.Execute(context.Background(), env("viewer", "test.dev.status", "", "")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.logs.String(), "details") {
+		t.Errorf("action without AuditKeys logged details:\n%s", f.logs)
+	}
+}
+
+func TestAddAuditDetailWithoutCollectorIsNoop(t *testing.T) {
+	AddAuditDetail(context.Background(), "site", "x")
+}

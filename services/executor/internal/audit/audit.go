@@ -1,7 +1,8 @@
 // Package audit writes the executor's structured action log.
 //
 // Entries contain who did what to which target with which outcome. They never
-// contain parameter values or confirmation tokens.
+// contain parameter values or confirmation tokens. The only exception are
+// Details: a few fixed, non-secret fields an action declared explicitly.
 package audit
 
 import (
@@ -30,6 +31,14 @@ const (
 	EventEnrolment    = "enrolment"
 )
 
+// Detail is one fixed, non-secret key/value pair of an entry (for example
+// the site and MAC of a device restart). Actions declare their keys up front;
+// see action.AddAuditDetail.
+type Detail struct {
+	Key   string
+	Value string
+}
+
 // Entry is one log record.
 type Entry struct {
 	Event       string
@@ -50,6 +59,10 @@ type Entry struct {
 	// are metadata only; streamed content is never logged.
 	Bytes     int64
 	EndReason string
+
+	// Details are optional, explicitly declared non-secret fields of the
+	// action. They are logged as the group "details" and only when set.
+	Details []Detail
 }
 
 // Logger writes entries through slog.
@@ -114,6 +127,13 @@ func (a *Logger) Log(ctx context.Context, e Entry) {
 	}
 	if e.Reason != "" {
 		attrs = append(attrs, slog.String("reason", e.Reason))
+	}
+	if len(e.Details) > 0 {
+		args := make([]any, 0, len(e.Details))
+		for _, d := range e.Details {
+			args = append(args, slog.String(d.Key, d.Value))
+		}
+		attrs = append(attrs, slog.Group("details", args...))
 	}
 	a.l.LogAttrs(ctx, level, "action log", attrs...)
 }
