@@ -256,6 +256,9 @@ describe('ExecutorClient', () => {
             'replaceCredential',
             'deleteCredential',
             'listCredentials',
+            'createAgentToken',
+            'listAgents',
+            'revokeAgent',
             'listHosts',
             'hostInfo',
             'listContainers',
@@ -439,6 +442,93 @@ describe('ExecutorClient credential actions', () => {
     });
     const wrongShape = await start(() => ({ status: 200, body: { result: { entries: [{}] } } }));
     await expect(wrongShape.client.listCredentials(actor)).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+  });
+
+  it('sends the agent token and list envelopes and validates the answers', async () => {
+    const token = { name: 'host-a', token: 'tok-secret', expiresAt: '2026-01-01T00:15:00Z' };
+    const agents = {
+      agents: [
+        { id: 'a'.repeat(32), name: 'h', status: 'revoked', enrolledAt: 'x', revokedAt: 'y' },
+      ],
+      openTokens: 2,
+    };
+    const { client, seen } = await start((s) =>
+      s.body.action === 'agents.agent.list'
+        ? { status: 200, body: { result: agents } }
+        : { status: 200, body: { result: token } },
+    );
+    await expect(client.createAgentToken(actor, 'host-a')).resolves.toEqual(token);
+    await expect(client.listAgents(actor)).resolves.toEqual(agents);
+    expect(seen.map((s) => s.body)).toEqual([
+      {
+        user: 'user-1',
+        role: 'admin',
+        action: 'agents.token.create',
+        target: 'all',
+        params: { name: 'host-a' },
+      },
+      { user: 'user-1', role: 'admin', action: 'agents.agent.list', target: 'all' },
+    ]);
+  });
+
+  it('requests a confirmation token before revoking an agent', async () => {
+    const id = 'b'.repeat(32);
+    const { client, seen } = await start((s) =>
+      s.path === 'POST /confirmations'
+        ? { status: 200, body: { token: 'tok-1', expiresAt: 'x' } }
+        : { status: 200, body: { result: { revoked: true } } },
+    );
+    await expect(client.revokeAgent(actor, id)).resolves.toBeUndefined();
+    expect(seen).toEqual([
+      {
+        path: 'POST /confirmations',
+        body: { user: 'user-1', role: 'admin', action: 'agents.agent.revoke', target: id },
+      },
+      {
+        path: 'POST /actions',
+        body: {
+          user: 'user-1',
+          role: 'admin',
+          action: 'agents.agent.revoke',
+          target: id,
+          confirmationToken: 'tok-1',
+        },
+      },
+    ]);
+  });
+
+  it('fails closed on unexpected agent answers and maps errors without the token', async () => {
+    const bad = await start(() => ({ status: 200, body: { result: { name: 'a', token: '' } } }));
+    await expect(bad.client.createAgentToken(actor, 'a')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+    const badStatus = await start(() => ({
+      status: 200,
+      body: {
+        result: {
+          agents: [{ id: 'x', name: 'n', status: 'weird', enrolledAt: 'e' }],
+          openTokens: 0,
+        },
+      },
+    }));
+    await expect(badStatus.client.listAgents(actor)).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+    const denied = await start(() => ({
+      status: 403,
+      body: { error: { code: 'forbidden', message: `no ${SENTINEL}` } },
+    }));
+    const error = await denied.client.createAgentToken(actor, 'a').catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 403, code: 'forbidden' });
+    expect(JSON.stringify(error)).not.toContain(SENTINEL);
+    const notRevoked = await start((s) =>
+      s.path === 'POST /confirmations'
+        ? { status: 200, body: { token: 't' } }
+        : { status: 200, body: { result: { revoked: false } } },
+    );
+    await expect(notRevoked.client.revokeAgent(actor, 'c'.repeat(32))).rejects.toMatchObject({
       code: 'upstream_error',
     });
   });

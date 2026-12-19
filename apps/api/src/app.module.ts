@@ -2,6 +2,7 @@ import { type DynamicModule, Module } from '@nestjs/common';
 import { type AppConfig } from './config/config.js';
 import { ConfigModule } from './config/config.module.js';
 import { ExecutorModule } from './executor/executor.module.js';
+import { AgentsModule } from './agents/agents.module.js';
 import { CredentialsModule } from './credentials/credentials.module.js';
 import { DockerModule } from './docker/docker.module.js';
 import { DbModule } from './db/db.module.js';
@@ -22,6 +23,7 @@ export class AppModule {
         AuditModule,
         ExecutorModule,
         CredentialsModule,
+        AgentsModule,
         DockerModule,
         PluginsModule,
       ],

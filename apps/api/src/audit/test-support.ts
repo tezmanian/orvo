@@ -35,6 +35,7 @@ export interface TestUser {
 
 export interface Reply {
   status: number;
+  headers?: Record<string, string | string[] | undefined>;
   body: any; // eslint-disable-line @typescript-eslint/no-explicit-any -- test helper, shapes asserted per test
 }
 
@@ -148,7 +149,7 @@ export class AuditHarness {
             } catch {
               body = text;
             }
-            resolve({ status: res.statusCode ?? 0, body });
+            resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
           });
         },
       );
