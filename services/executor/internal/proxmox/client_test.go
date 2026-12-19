@@ -437,4 +437,3 @@ func TestTransportErrorHasNoURL(t *testing.T) {
 		t.Errorf("reason contains the request URL: %s", ae.Reason)
 	}
 }
-
