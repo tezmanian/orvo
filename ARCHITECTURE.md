@@ -719,6 +719,57 @@ path or action pass-through and no credential in the web app.
   does not buffer SSE and `compress` stays at its default. Compression of
   other responses belongs to the reverse proxy (#23).
 
+## Kubernetes access (executor)
+
+`services/executor/internal/kubernetes` reads existing clusters (for example
+k3s). There is no provisioning, no manifest apply and no exec into pods.
+Decisions: [ADR 0015](docs/decisions/0015-kubernetes-access.md).
+
+**Credentials stay in the executor.** The cluster credential is a credential of
+type `kubeconfig` in the credential store (ADR 0002). API, web and plugins only
+know its ID. `<data-dir>/kubernetes.json` (override:
+`ORVO_EXECUTOR_KUBERNETES_CONFIG`) maps a cluster name to a `credentialRef`; it
+contains no secrets. A missing file means no Kubernetes actions, an invalid file
+stops the executor. The kubeconfig is decrypted and parsed per call.
+
+```json
+{
+  "clusters": [{ "name": "homelab", "credentialRef": "<credential id>", "timeoutSeconds": 10 }]
+}
+```
+
+**kubeconfig format.** JSON only (no YAML parser in the executor). Convert with
+`kubectl config view --raw --flatten --minify -o json`. Only known fields are
+accepted. Rejected: `exec`, `auth-provider`, `tokenFile`, file paths (only
+`*-data` fields), username/password, impersonation, `proxy-url`,
+`insecure-skip-tls-verify: true`, non-`https` servers and servers with a path.
+Authentication is a bearer `token` or `client-certificate-data` plus
+`client-key-data` (exactly one).
+
+**Client.** Standard library only. TLS >= 1.2 with the CA from the kubeconfig,
+no proxy from the environment, no redirects. The method is fixed to GET and the
+path must match a fixed allowlist (`/api/v1/namespaces`,
+`/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets,daemonsets}`,
+`/api/v1/namespaces/{ns}/pods`); a test pins it. Limits: 4 MiB per response,
+request timeout (default 10 s, max 120 s), `limit=500` and at most 500 entries
+per list (`truncated` flag).
+
+**Actions** (all `viewer`, target = cluster name):
+
+- `k8s.namespace.list` (no params) -> `{namespaces, truncated}`
+- `k8s.workload.list` (`namespace`: DNS-1123 label, max 63; `kind`:
+  `deployment`, `statefulset` or `daemonset`) -> `{workloads, truncated}`
+- `k8s.pod.list` (`namespace`) -> `{pods, truncated}`
+
+Results are small DTOs (name, namespace, replicas/ready, phase, restarts,
+node, `createdAt`); raw Kubernetes JSON, env and annotations never leave the
+executor.
+
+**Errors.** Unknown cluster or 404: `not_found`. 401/403 and other statuses:
+`upstream_error`. Timeout: `upstream_timeout`. Connection or TLS failure, or an
+unusable credential: `upstream_unavailable`. Messages are generic; response
+bodies, tokens and certificates never appear in errors or logs.
+
 ## Plugin host: catalog and approval
 
 `apps/api/src/plugins` (ADR 0003). This part only knows which plugins
