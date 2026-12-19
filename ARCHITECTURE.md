@@ -19,13 +19,14 @@ reasoning are in [docs/decisions](docs/decisions).
                    SQLite (default) / PostgreSQL (later)
 ```
 
-| Path                  | Language          | Responsibility                                                             |
-| --------------------- | ----------------- | -------------------------------------------------------------------------- |
-| `apps/web`            | TypeScript, Next  | UI only. Renders core pages and generic plugin views. Calls the API.       |
-| `apps/api`            | TypeScript, Nest  | Sessions, users/roles, audit log, plugin host, job queue, API for the UI.  |
-| `packages/plugin-sdk` | TypeScript        | Plugin manifest v1 (zod + JSON Schema) shared by API and plugins.          |
-| `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). Added by tickets.               |
-| `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs. |
+| Path                  | Language          | Responsibility                                                              |
+| --------------------- | ----------------- | --------------------------------------------------------------------------- |
+| `apps/web`            | TypeScript, Next  | UI only. Renders core pages and generic plugin views. Calls the API.        |
+| `apps/api`            | TypeScript, Nest  | Sessions, users/roles, audit log, plugin host, job queue, API for the UI.   |
+| `packages/plugin-sdk` | TypeScript        | Plugin manifest v1 (zod + JSON Schema) shared by API and plugins.           |
+| `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). Added by tickets.                |
+| `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs.  |
+| `services/agent`      | Go (stdlib only)  | Host agent: enrols once, then runs two fixed host actions for the executor. |
 
 ### Web app shell
 
@@ -212,7 +213,8 @@ Enrolment of host agents is described in [Host agents](#host-agents-registry-enr
 ## Host agents: registry, enrolment and agent listener
 
 Implements ADR 0013 in `services/executor` (`internal/agentreg`, `internal/pki`).
-The agent program itself, the API routes and the UI are separate tickets.
+The agent program is described below; the API routes, the UI and the install
+script with the systemd unit are separate tickets.
 
 **Listener.** A second `http.Server` (TLS 1.3, session tickets off), disabled
 unless `ORVO_EXECUTOR_AGENT_ADDR` is set or `executor serve -agent-listener` is
@@ -254,6 +256,47 @@ checked against a fixed schema (`os`, `kernel`, `uptimeSeconds`; `unit`,
 `activeState`, `subState`). Per agent at most 8 queued and 16 open jobs; a
 job waits 30 s for an answer (`upstream_unavailable` if the agent does not
 poll). Enrolment attempts are written to the audit log, never the token.
+
+### The agent program (`services/agent`)
+
+A separate Go module (standard library only) with two subcommands: `agent
+enrol` (once) and `agent run` (as a service). It holds exactly one credential,
+its own client certificate; there is no infrastructure token on the host.
+
+- **Enrolment.** The token is read from `-token-file`, stdin (`-`) or
+  `ORVO_AGENT_TOKEN`, never from an argument, and never logged. The trust
+  anchor is the CA file (`-ca-file`, the default) or the SHA-256 fingerprint of
+  the CA (`-ca-fingerprint`). In fingerprint mode the first handshake uses
+  `InsecureSkipVerify` only to receive the chain; `VerifyPeerCertificate`
+  then requires a CA certificate with exactly that fingerprint (constant-time
+  comparison) in the chain and verifies the server certificate against that CA
+  alone, including the host name. Without a match the connection is aborted
+  before the token is sent. This needs the executor to send its CA in the TLS
+  chain; otherwise use the CA file. The key (ECDSA P-256) is generated locally,
+  only a CSR is sent. The answer is validated (certificate matches the key,
+  signed by the anchor, `clientAuth` only, URI SAN `urn:orvo:agent:<id>` equals
+  `agentId`) before anything is written. An existing `agent.crt` is never
+  overwritten.
+- **State directory** (0700): `agent.key`, `ca.crt`, `agent-id`, `agent.crt`
+  (all 0600, written atomically, certificate last). Loading fails closed if a
+  file or the directory is accessible by group or others.
+- **Run loop.** mTLS with TLS 1.3 only and the executor CA as the only root.
+  `GET /agent/v1/jobs` (long poll, 204 = poll again), one fixed action per job,
+  `POST /agent/v1/jobs/{id}/result` (at most 64 KiB). Errors back off
+  exponentially with jitter from 1 s to 60 s, reset after a success. A `403`
+  (certificate revoked or unknown) ends the process with exit code 3 instead of
+  retrying. SIGTERM/SIGINT stop it cleanly.
+- **Actions.** Exactly `host.system.info` (OS from `/etc/os-release`, kernel
+  from `/proc`, uptime from `/proc/uptime`) and `host.service.status`. Unknown
+  actions are answered with an error result without running anything. A unit
+  must match the unit name pattern (no leading `-`) **and** be on the local
+  allowlist `units` of the agent configuration (second line of defence next to
+  the executor's allowlist; empty = everything rejected).
+- **Only exec path.** `internal/actions/runner.go` calls
+  `/usr/bin/systemctl show --no-pager --property=ActiveState,SubState -- <unit>`
+  directly (no shell, environment `LC_ALL=C`, 5 s timeout, 4 KiB output). A
+  source test fails if `os/exec` appears anywhere else, if shell strings
+  appear, or if the registry contains more than the two actions.
 
 ## Action registry, authorisation and confirmation
 
@@ -709,6 +752,7 @@ calls come in later parts.
 ## Conventions
 
 - Monorepo with pnpm workspaces; Node >= 22.13; TypeScript strict.
-- Go module in `services/executor`, standard library first.
+- Go modules in `services/executor` (standard library first) and
+  `services/agent` (standard library only).
 - Every package has `typecheck` and `test` scripts; root `pnpm check` runs
   everything (see [AGENTS.md](AGENTS.md)).
