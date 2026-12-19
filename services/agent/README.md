@@ -83,4 +83,5 @@ to send its CA certificate in the chain. The CA file is the recommended way.
 pnpm check:go      # gofmt, go vet, go test -race for executor and agent
 ```
 
-The installation script and the systemd unit follow in part 4 of ticket #21.
+Installation (checksum-verified script, hardened systemd unit): see
+[docs/host-agent.md](../../docs/host-agent.md).

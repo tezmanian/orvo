@@ -16,7 +16,9 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "check:go": "bash scripts/check-go.sh",
-    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm check:go"
+    "check:sh": "bash scripts/check-shell.sh",
+    "release:agent": "bash scripts/build-agent-release.sh",
+    "check": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm check:go && pnpm check:sh"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.0",
