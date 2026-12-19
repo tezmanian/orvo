@@ -257,7 +257,7 @@ func TestRegisterUnifiValidConfigRegistersActions(t *testing.T) {
 	if err := registerUnifi(reg, dir, nil, logger); err != nil {
 		t.Fatal(err)
 	}
-	if len(reg.Names()) != 3 {
+	if len(reg.Names()) != 4 {
 		t.Errorf("actions = %v", reg.Names())
 	}
 }

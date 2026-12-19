@@ -77,7 +77,11 @@ func (d *Dispatcher) execute(ctx context.Context, env Envelope, entry *audit.Ent
 	if err != nil {
 		return nil, err
 	}
+	// The collector exists only after authorisation, so rejected calls never
+	// carry details.
+	ctx, details := withDetails(ctx, spec.AuditKeys)
 	res, err := spec.Handler(ctx, call)
+	entry.Details = details.snapshot()
 	if err != nil {
 		var te *Error
 		if errors.As(err, &te) {

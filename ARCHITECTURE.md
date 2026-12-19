@@ -1,3 +1,5 @@
+| `unifi.device.restart` | `site`, `mac` (both required) | `site`, `mac`, `action: "restart"`, `state: "restarting"` |
+
 # Orvo - Architecture
 
 See [SPEC.md](SPEC.md) for goals and the security baseline. Decisions with their
@@ -752,6 +754,48 @@ has exactly one request function (`get`, GET only, fixed paths below
 `/api2/json`); node names and vmids are validated by the schema, checked again
 and path-escaped.
 
+**Device restart (`unifi.device.restart`).** `operator`, destructive (ADR 0009).
+
+- Parameters: `site` (required, same pattern as above; there is no implicit
+  `default`, so the token request and the action always hash the same
+  params) and `mac` (required, exactly six lower-case hex pairs separated by
+  `:`; upper case, other separators, whitespace and path/query/JSON characters
+  are `invalid_params` on both the confirmation request and the action).
+  Callers (the API) normalise the MAC to lower case before they request the
+  token, so the params digest is identical on both calls.
+- Confirmation: the token is bound to user, action, endpoint name (target) and
+  the params digest, i.e. to `site` and `mac`. Without a token, with an
+  unknown, expired, reused or differently bound token the action is rejected
+  before any request reaches the controller. A rejected role or invalid
+  params do not consume the token.
+- Request: exactly one `POST <prefix>/api/s/{site}/cmd/devmgr` with the fixed
+  body `{"cmd":"restart","mac":"<mac>"}` (a Go struct, no free command field;
+  `cmd` is neither an action nor a parameter name). Authentication is the same
+  as for reads (`X-API-KEY`, or session cookie plus `X-CSRF-Token`). After a
+  401 with cookie login the client logs in again and sends the request once
+  more; a timeout is reported as `upstream_timeout` and never retried, because
+  it is unknown whether the device restarted. The response must be HTTP 200,
+  `application/json` with `meta.rc == "ok"`; 404 is `not_found`, everything
+  else `upstream_error`.
+- Audit: besides the usual fields (user, role, action, target = endpoint,
+  `destructive: true`, outcome) the entry carries `details` with `site` and
+  `mac` (see below). No credential, session, CSRF token, confirmation token
+  or URL is logged.
+- Credential: restart needs a controller account or API key that may restart
+  devices (device write permission). The read-only user recommended for the
+  read actions is not enough; the controller then answers 401/403 and the
+  action fails with `upstream_error`.
+
+**Audit details.** `audit.Entry` has an optional `Details` list. An action
+declares the fixed keys it may use in `Spec.AuditKeys` (here `site`, `mac`) and
+the handler sets them with `action.AddAuditDetail(ctx, key, value)`. Undeclared
+keys are dropped, values must be printable ASCII of at most 64 bytes, and the
+collector exists only after role, params and token were accepted, so rejected
+calls never carry details. The log format is unchanged for entries without
+details; otherwise a `details` group is added (for example
+`"details":{"site":"default","mac":"aa:bb:cc:00:00:01"}`). Details are for
+values that are not secret; handlers must never pass secrets.
+
 **DTOs.** Upstream responses are decoded into explicit structs and validated
 (required fields, `type` in `qemu|lxc`, `vmid` in range, status allowlist,
 no negative numbers, 0/1 flags). Unknown fields are ignored and never passed
@@ -810,9 +854,10 @@ audit entry is the only log entry.
 
 ## UniFi integration
 
-Part 1 of the UniFi plugin: the executor can read sites, devices and clients
-of a local UniFi Network controller or UniFi OS console. Restart, the API and
-the plugin follow in later tickets. Package: `services/executor/internal/unifi`
+Parts 1 and 2 of the UniFi plugin: the executor can read sites, devices and
+clients of a local UniFi Network controller or UniFi OS console and restart a
+device (destructive, confirmed, audited). The API and the plugin follow in
+later tickets. Package: `services/executor/internal/unifi`
 (standard library only).
 
 **Configuration.** Named controllers come from `<data-dir>/unifi.json`
@@ -850,8 +895,9 @@ limited to 1 KiB):
 - `{"username": "...", "password": "..."}` - local user fallback. The client
   logs in once (`/api/auth/login` for UniFi OS, `/api/login` for classic),
   keeps the session cookie in a cookie jar, forwards the CSRF token and logs in
-  again exactly once after a 401. Use a read-only local user. The login POST is
-  the only non-GET request of the package; its path and body shape are fixed.
+  again exactly once after a 401. The login POST and the restart POST (below) are
+  the only non-GET requests of the package; their paths and body shapes are
+  fixed.
 
 The secret is read from the store whenever it is needed, so a rotated
 credential applies without a restart. A missing entry, a wrong type or an
@@ -866,8 +912,9 @@ invalid format yields `upstream_error` without any secret in the message.
   (DER) with the pin in constant time and fails closed (no certificate, wrong
   or malformed pin). The pin replaces the chain check.
 
-**Actions** (all read-only, `viewer`, target = endpoint name; unknown endpoint
-is `not_found`):
+**Actions** (target = endpoint name; unknown endpoint is `not_found`). The
+three list actions are read-only and need `viewer`; `unifi.device.restart` is
+the only state-changing action:
 
 | Action              | Parameters                           | Result                                                             |
 | ------------------- | ------------------------------------ | ------------------------------------------------------------------ |
