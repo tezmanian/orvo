@@ -1,7 +1,18 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { vi } from 'vitest';
+import { AuditService } from '../audit/audit.service.js';
 import { type Clock } from '../auth/clock.js';
+import { type AppConfig } from '../config/config.js';
+import { SqliteAuditLogRepository, SqlitePluginRepository } from '../db/repositories/sqlite.js';
+import { type TempDb, createTempDb } from '../db/test-helpers.js';
+import { type ExecutorClient } from '../executor/executor.client.js';
+import { CapabilityRegistryService } from './capability-registry.service.js';
+import { ExecutorBroker } from './executor-broker.js';
+import { PluginActionsService } from './plugin-actions.service.js';
+import { PluginCatalogService } from './plugin-catalog.service.js';
+import { DEFAULT_SUPERVISOR_CONFIG, PluginSupervisorService } from './plugin-supervisor.service.js';
 import {
   type ExitInfo,
   type PluginProcess,
@@ -343,5 +354,146 @@ export class FakeSpawner implements PluginSpawner {
     const process = list[list.length - 1];
     if (!process) throw new Error(`no process spawned for ${id}`);
     return process;
+  }
+}
+
+/** Fake plugin that acts on Docker containers through the executor (no capabilities needed). */
+export const dockerManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-docker',
+  name: 'Fake docker',
+  version: '0.1.0',
+  resources: [{ kind: 'docker.container', label: 'Container' }],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'start', label: 'Start', targets: ['docker.container'] },
+    {
+      id: 'stop',
+      label: 'Stop',
+      targets: ['docker.container'],
+      destructive: true,
+      confirm: 'Stop this container?',
+    },
+  ],
+  ...over,
+});
+
+/** Mocked executor client: every method is a spy; nothing leaves the process. */
+export function mockExecutor() {
+  const container = { id: 'c1', name: 'web', state: 'running' };
+  return {
+    listContainers: vi.fn().mockResolvedValue({ containers: [container] }),
+    inspectContainer: vi.fn().mockResolvedValue({ id: 'c1' }),
+    startContainer: vi.fn().mockResolvedValue({ id: 'c1', action: 'start' }),
+    stopContainer: vi.fn().mockResolvedValue({ id: 'c1', action: 'stop' }),
+    restartContainer: vi.fn().mockResolvedValue({ id: 'c1', action: 'restart' }),
+    requestConfirmation: vi.fn().mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+  };
+}
+
+/**
+ * The plugin host without HTTP: temp database, real catalog, supervisor,
+ * registry, broker and actions service, fake processes, a mocked executor and
+ * a fake clock. Plugin ids are the directory names (`provider`, `consumer`, `docker`).
+ */
+export class PluginStack {
+  readonly fixture = new PluginFixture();
+  readonly time = new FakeTime();
+  readonly spawner = new FakeSpawner();
+  readonly executor = mockExecutor();
+  readonly db: TempDb = createTempDb();
+  readonly auditRepo = new SqliteAuditLogRepository(this.db.handle);
+  readonly audit = new AuditService(this.auditRepo, this.time);
+  readonly config = { pluginsDir: this.fixture.pluginsDir } as AppConfig;
+  readonly catalog = new PluginCatalogService(
+    this.config,
+    new SqlitePluginRepository(this.db.handle),
+    this.time,
+    this.audit,
+  );
+  readonly supervisor = new PluginSupervisorService(
+    this.config,
+    this.catalog,
+    this.spawner,
+    this.time,
+    this.time,
+    this.audit,
+    {
+      ...DEFAULT_SUPERVISOR_CONFIG,
+      healthIntervalMs: 1000,
+      healthTimeoutMs: 500,
+      handshakeTimeoutMs: 1000,
+      backoffBaseMs: 100,
+      backoffMaxMs: 800,
+      shutdownTimeoutMs: 500,
+      killGraceMs: 200,
+      jitter: () => 0,
+    },
+  );
+  readonly registry = new CapabilityRegistryService(this.catalog, this.supervisor);
+  readonly broker = new ExecutorBroker(
+    this.catalog,
+    this.executor as unknown as ExecutorClient,
+    this.audit,
+    this.time,
+    this.supervisor,
+  );
+  readonly actions = new PluginActionsService(
+    this.registry,
+    this.catalog,
+    this.supervisor,
+    this.broker,
+    this.audit,
+    this.time,
+  );
+
+  /** Writes manifests, scans and starts the services (like module init). */
+  async start(manifests: Record<string, unknown>): Promise<this> {
+    for (const [dir, manifest] of Object.entries(manifests)) this.fixture.write(dir, manifest);
+    await this.catalog.rescan();
+    await this.supervisor.onModuleInit();
+    await this.registry.onModuleInit();
+    return this;
+  }
+
+  /** Approves exactly what the manifest requests, then enables the plugin. */
+  async enable(id: string): Promise<void> {
+    const record = await this.catalog.get(id);
+    await this.catalog.approve(id, record.requestedPermissions);
+    await this.catalog.enable(id);
+    await this.time.flush();
+    await this.registry.settled();
+  }
+
+  async crash(id: string): Promise<void> {
+    this.spawner.last(id).exit(1);
+    await this.time.flush();
+  }
+
+  /** Audit entries as `action:targetId:outcome`, oldest first. */
+  async auditLog(prefix = 'plugin.'): Promise<
+    {
+      action: string;
+      actor: string | null;
+      outcome: string;
+      details: Record<string, unknown> | null;
+    }[]
+  > {
+    return (await this.auditRepo.list())
+      .reverse()
+      .filter((e) => e.action.startsWith(prefix))
+      .map((e) => ({
+        action: e.action,
+        actor: e.actorUserId,
+        outcome: e.outcome,
+        details: e.details as Record<string, unknown> | null,
+      }));
+  }
+
+  async stop(): Promise<void> {
+    this.registry.onModuleDestroy();
+    await this.supervisor.onApplicationShutdown();
+    this.db.cleanup();
+    this.fixture.cleanup();
   }
 }

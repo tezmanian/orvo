@@ -39,6 +39,8 @@ const EXPECTED_SKIPS = [
   // AgentsService writes the entries itself (agent name or id, never a token).
   'AgentsController.createToken',
   'AgentsController.revoke',
+  // PluginActionsService writes plugin.action_invoke itself, also for rejections.
+  'ResourceActionsController.invoke',
 ];
 
 let dir: string | undefined;

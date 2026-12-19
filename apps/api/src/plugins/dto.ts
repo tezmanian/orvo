@@ -1,8 +1,9 @@
 import { BadRequestException } from '@nestjs/common';
-import { PERMISSIONS } from '@orvo/plugin-sdk';
+import { type InputSchema, PERMISSIONS } from '@orvo/plugin-sdk';
 import { z } from 'zod';
 import { type PluginRecord } from '../db/repositories/types.js';
 import { type PluginRuntimeStatus } from './plugin-supervisor.service.js';
+import { resourceIdSchema } from './rpc/protocol.js';
 
 /** Plugin ids are directory names below the plugin base directory. */
 export const pluginIdSchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/i, 'invalid id');
@@ -72,4 +73,52 @@ export function toView(record: PluginRecord, runtime: PluginRuntimeStatus): Plug
 
 export function toDetailView(record: PluginRecord, runtime: PluginRuntimeStatus): PluginDetailView {
   return { ...toView(record, runtime), manifest: record.manifest };
+}
+
+/** `:kind` path parameter: a resource kind identifier such as `docker.container`. */
+export const resourceKindSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/, 'invalid resource kind');
+
+/** `:id` path parameter: opaque resource id (for Docker `<host>:<container>`). */
+export const resourceIdParamSchema = resourceIdSchema;
+
+/** `:action` path parameter: an action id from a manifest. */
+export const actionIdSchema = resourceKindSchema;
+
+/**
+ * `POST /api/resources/:kind/:id/actions/:action`. `input` is validated again
+ * against the action's own input schema by the service.
+ */
+export const invokeBodySchema = z
+  .object({ confirm: z.boolean().optional(), input: z.record(z.string(), z.unknown()).optional() })
+  .strict();
+export type InvokeBody = z.infer<typeof invokeBodySchema>;
+
+export interface NavigationView {
+  id: string;
+  label: string;
+  icon: string;
+  view: string;
+}
+
+/** What `GET /api/plugin-registry/plugins` shows: no paths, no error details. */
+export interface PluginRegistryView {
+  id: string;
+  name: string;
+  version: string;
+  runtime: PluginRuntimeStatus['status'];
+  navigation: NavigationView[];
+}
+
+export interface ActionView {
+  id: string;
+  pluginId: string;
+  label: string;
+  description: string | null;
+  destructive: boolean;
+  confirm: string | null;
+  input: InputSchema | null;
 }
