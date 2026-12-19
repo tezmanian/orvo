@@ -89,7 +89,7 @@ func TestClientWrongCA(t *testing.T) {
 	// httptest servers share one built-in certificate, so an unrelated
 	// certificate stands in for a CA that did not sign the server.
 	_, otherCA, _ := newClientCert(t)
-	cfg, err := ParseKubeconfig(mustJSON(t, kubeconfigDoc(f.srv.URL, otherCA,map[string]any{"token": secretToken})))
+	cfg, err := ParseKubeconfig(mustJSON(t, kubeconfigDoc(f.srv.URL, otherCA, map[string]any{"token": secretToken})))
 	if err != nil {
 		t.Fatal(err)
 	}
