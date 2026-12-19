@@ -1,6 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { type Clock } from '../auth/clock.js';
+import {
+  type ExitInfo,
+  type PluginProcess,
+  type PluginSpawner,
+  type PluginSpawnSpec,
+} from './plugin-process.js';
+import { PROTOCOL_VERSION } from './rpc/protocol.js';
+import { type RpcChannel } from './rpc/transport.js';
+import { type Scheduler, type TimerHandle } from './scheduler.js';
 
 /** Fake plugin that provides `container.exec` on its own resource kind. */
 export const providerManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -52,5 +62,201 @@ export class PluginFixture {
 
   cleanup(): void {
     rmSync(this.root, { recursive: true, force: true });
+  }
+}
+
+// --- Fakes for the plugin host: no real processes, no real time, no network. ---
+
+/** One fake clock that is both the `Clock` and the timer `Scheduler`; time moves only via `advance`. */
+export class FakeTime implements Clock, Scheduler {
+  private current = Date.UTC(2026, 5, 1, 12, 0, 0);
+  private nextHandle = 1;
+  private readonly timers = new Map<number, { at: number; fn: () => void }>();
+
+  now(): Date {
+    return new Date(this.current);
+  }
+
+  setTimeout(fn: () => void, ms: number): TimerHandle {
+    const handle = this.nextHandle++;
+    this.timers.set(handle, { at: this.current + ms, fn });
+    return handle;
+  }
+
+  clearTimeout(handle: TimerHandle): void {
+    this.timers.delete(handle as number);
+  }
+
+  get pendingTimers(): number {
+    return this.timers.size;
+  }
+
+  /** Lets queued promise continuations run (no timers involved). */
+  async flush(): Promise<void> {
+    for (let i = 0; i < 4; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+
+  /** Moves time forward, firing due timers in order and letting async work settle after each. */
+  async advance(ms: number): Promise<void> {
+    const target = this.current + ms;
+    await this.flush();
+    for (;;) {
+      let due: [number, { at: number; fn: () => void }] | undefined;
+      for (const entry of this.timers) {
+        if (entry[1].at <= target && (!due || entry[1].at < due[1].at)) due = entry;
+      }
+      if (!due) break;
+      this.timers.delete(due[0]);
+      this.current = Math.max(this.current, due[1].at);
+      due[1].fn();
+      await this.flush();
+    }
+    this.current = target;
+    await this.flush();
+  }
+}
+
+/** How a fake plugin reacts; mutate while a test runs. */
+export interface FakeBehavior {
+  /** Answer to `core.handshake`; `'hang'` never answers. */
+  handshake: 'hang' | Record<string, unknown>;
+  health: 'ok' | 'hang' | 'garbage';
+  /** Keep running after `core.shutdown`. */
+  ignoreShutdown: boolean;
+  /** Keep running after SIGTERM (only SIGKILL ends it). */
+  ignoreTerm: boolean;
+}
+
+export const healthyBehavior = (
+  pluginId: string,
+  over: Partial<FakeBehavior> = {},
+): FakeBehavior => ({
+  handshake: { protocolVersion: PROTOCOL_VERSION, manifestVersion: 1, pluginId },
+  health: 'ok',
+  ignoreShutdown: false,
+  ignoreTerm: false,
+  ...over,
+});
+
+/** In-memory channel; `fromPlugin` pushes bytes to the core, `sent` records what the core wrote. */
+export class FakeChannel implements RpcChannel {
+  readonly sent: string[] = [];
+  closed = false;
+  private data: ((chunk: Uint8Array) => void) | undefined;
+  private closeHandlers: (() => void)[] = [];
+  /** Called with every line the core sends. */
+  onSend: (line: string) => void = () => undefined;
+
+  send(line: string): void {
+    if (this.closed) return;
+    this.sent.push(line);
+    this.onSend(line);
+  }
+  onData(handler: (chunk: Uint8Array) => void): void {
+    this.data = handler;
+  }
+  onClose(handler: () => void): void {
+    if (this.closed) handler();
+    else this.closeHandlers.push(handler);
+  }
+  close(): void {
+    this.end();
+  }
+
+  /** Bytes arriving from the plugin. */
+  fromPlugin(text: string | Uint8Array): void {
+    if (this.closed) return;
+    this.data?.(typeof text === 'string' ? Buffer.from(text) : text);
+  }
+
+  /** The plugin side hangs up. */
+  end(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const handler of this.closeHandlers.splice(0)) handler();
+  }
+}
+
+/** Fake plugin process that answers the core protocol according to `behavior`. */
+export class FakePluginProcess implements PluginProcess {
+  readonly channel = new FakeChannel();
+  readonly kills: string[] = [];
+  readonly requests: string[] = [];
+  exitInfo: ExitInfo | undefined;
+  stderr = '';
+  private exitHandlers: ((info: ExitInfo) => void)[] = [];
+
+  constructor(public behavior: FakeBehavior) {
+    this.channel.onSend = (line) => this.respond(line);
+  }
+
+  get running(): boolean {
+    return this.exitInfo === undefined;
+  }
+
+  onExit(handler: (info: ExitInfo) => void): void {
+    if (this.exitInfo) handler(this.exitInfo);
+    else this.exitHandlers.push(handler);
+  }
+
+  kill(signal: 'SIGTERM' | 'SIGKILL'): void {
+    this.kills.push(signal);
+    if (signal === 'SIGKILL' || !this.behavior.ignoreTerm) this.exit(null, signal);
+  }
+
+  stderrExcerpt(): string {
+    return this.stderr;
+  }
+
+  /** The process ends on its own (crash or clean exit). */
+  exit(code: number | null, signal: string | null = null): void {
+    if (this.exitInfo) return;
+    this.exitInfo = { code, signal };
+    this.channel.end();
+    for (const handler of this.exitHandlers.splice(0)) handler(this.exitInfo);
+  }
+
+  private respond(line: string): void {
+    const message = JSON.parse(line) as { id?: number; method: string };
+    this.requests.push(message.method);
+    const reply = (result: unknown): void =>
+      this.channel.fromPlugin(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\n');
+    const b = this.behavior;
+    if (message.method === 'core.handshake') {
+      if (b.handshake !== 'hang') reply(b.handshake);
+    } else if (message.method === 'core.health') {
+      if (b.health === 'ok') reply({ status: 'ok' });
+      else if (b.health === 'garbage') reply({ status: 'melting' });
+    } else if (message.method === 'core.shutdown') {
+      if (!b.ignoreShutdown) {
+        reply({});
+        this.exit(0);
+      }
+    }
+  }
+}
+
+/** Records spawn requests and hands out fake processes; per-plugin behaviour can be scripted. */
+export class FakeSpawner implements PluginSpawner {
+  readonly specs: PluginSpawnSpec[] = [];
+  readonly processes: Record<string, FakePluginProcess[]> = {};
+  /** Behaviour of the n-th (0-based) process of a plugin; default healthy. */
+  script: Record<string, (attempt: number) => Partial<FakeBehavior> | Error> = {};
+
+  async spawn(spec: PluginSpawnSpec): Promise<PluginProcess> {
+    this.specs.push(spec);
+    const list = (this.processes[spec.id] ??= []);
+    const scripted = this.script[spec.id]?.(list.length);
+    if (scripted instanceof Error) throw scripted;
+    const process = new FakePluginProcess(healthyBehavior(spec.pluginId, scripted));
+    list.push(process);
+    return process;
+  }
+
+  last(id: string): FakePluginProcess {
+    const list = this.processes[id] ?? [];
+    const process = list[list.length - 1];
+    if (!process) throw new Error(`no process spawned for ${id}`);
+    return process;
   }
 }

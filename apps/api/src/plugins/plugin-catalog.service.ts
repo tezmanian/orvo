@@ -61,7 +61,8 @@ interface Scanned {
  * Plugin catalog (ADR 0003): finds plugin packages below the configured base
  * directory, validates their manifests with the SDK and keeps the lifecycle
  * state (`invalid`, `pending-approval`, `approved`, `enabled`, `disabled`) in
- * the database. It never starts a process. `discovered` is the transient
+ * the database. It never starts a process itself (the supervisor does, see
+ * PluginSupervisorService, and is told about changes through `onChange`). `discovered` is the transient
  * state of a directory between "seen" and "validated"; it is not persisted.
  *
  * The base directory comes from configuration only. Every manifest is read
@@ -72,6 +73,7 @@ interface Scanned {
 export class PluginCatalogService implements OnModuleInit {
   private readonly logger = new Logger(PluginCatalogService.name);
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly listeners = new Set<() => void>();
 
   constructor(
     @Inject(APP_CONFIG) private readonly config: AppConfig,
@@ -89,6 +91,16 @@ export class PluginCatalogService implements OnModuleInit {
         `Initial plugin scan failed: ${error instanceof Error ? error.name : 'unknown error'}`,
       );
     }
+  }
+
+  /**
+   * Registers a listener that is called after every successful scan or admin
+   * action, so the process supervisor can start or stop plugins. Listener
+   * errors are swallowed; the catalog never depends on them.
+   */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
   }
 
   list(): Promise<PluginRecord[]> {
@@ -205,9 +217,22 @@ export class PluginCatalogService implements OnModuleInit {
 
   /** Serialises scans and admin actions so they never interleave. */
   private exclusive<T>(fn: () => Promise<T>): Promise<T> {
-    const run = this.queue.then(fn, fn);
+    const run = this.queue.then(fn, fn).then((result) => {
+      this.notifyChange();
+      return result;
+    });
     this.queue = run.catch(() => undefined);
     return run;
+  }
+
+  private notifyChange(): void {
+    for (const listener of this.listeners) {
+      try {
+        listener();
+      } catch {
+        // Listeners must not influence catalog operations.
+      }
+    }
   }
 
   private async scan(): Promise<ScanChange[]> {

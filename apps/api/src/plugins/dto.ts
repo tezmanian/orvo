@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { PERMISSIONS } from '@orvo/plugin-sdk';
 import { z } from 'zod';
 import { type PluginRecord } from '../db/repositories/types.js';
+import { type PluginRuntimeStatus } from './plugin-supervisor.service.js';
 
 /** Plugin ids are directory names below the plugin base directory. */
 export const pluginIdSchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/i, 'invalid id');
@@ -42,13 +43,15 @@ export interface PluginView {
   note: string | null;
   discoveredAt: string;
   updatedAt: string;
+  /** Process status from the supervisor (in memory, reset by a core restart). */
+  runtime: PluginRuntimeStatus;
 }
 
 export interface PluginDetailView extends PluginView {
   manifest: Record<string, unknown> | null;
 }
 
-export function toView(record: PluginRecord): PluginView {
+export function toView(record: PluginRecord, runtime: PluginRuntimeStatus): PluginView {
   return {
     id: record.id,
     pluginId: record.pluginId,
@@ -63,9 +66,10 @@ export function toView(record: PluginRecord): PluginView {
     note: record.note,
     discoveredAt: record.discoveredAt.toISOString(),
     updatedAt: record.updatedAt.toISOString(),
+    runtime,
   };
 }
 
-export function toDetailView(record: PluginRecord): PluginDetailView {
-  return { ...toView(record), manifest: record.manifest };
+export function toDetailView(record: PluginRecord, runtime: PluginRuntimeStatus): PluginDetailView {
+  return { ...toView(record, runtime), manifest: record.manifest };
 }
