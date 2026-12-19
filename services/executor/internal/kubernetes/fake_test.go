@@ -117,8 +117,8 @@ func (f *fakeAPI) requests() []recorded {
 
 func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
-	body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-	f.reqs = append(f.reqs, recorded{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization"), Body: string(body), CType: r.Header.Get("Content-Type")})
+	reqBody, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	f.reqs = append(f.reqs, recorded{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Auth: r.Header.Get("Authorization"), Body: string(reqBody), CType: r.Header.Get("Content-Type")})
 	override := f.override
 	f.mu.Unlock()
 	if override != nil {
