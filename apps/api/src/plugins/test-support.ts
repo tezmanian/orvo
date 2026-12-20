@@ -399,6 +399,36 @@ export const unifiManifest = (over: Record<string, unknown> = {}): Record<string
   ...over,
 });
 
+/** Fake plugin that acts on Proxmox guests through the executor. */
+export const proxmoxManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-proxmox',
+  name: 'Fake proxmox',
+  version: '0.1.0',
+  resources: [{ kind: 'proxmox.guest', label: 'Guest' }],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['proxmox.guest'] },
+    { id: 'start', label: 'Start', targets: ['proxmox.guest'] },
+    ...['shutdown', 'reboot', 'stop'].map((id) => ({
+      id,
+      label: id,
+      targets: ['proxmox.guest'],
+      destructive: true,
+      confirm: `${id} this guest?`,
+    })),
+  ],
+  ...over,
+});
+
+const proxmoxPowerResult = (action: string) => ({
+  vmid: 101,
+  node: 'pve1',
+  type: 'qemu',
+  action,
+  status: 'completed',
+});
+
 /** Mocked executor client: every method is a spy; nothing leaves the process. */
 export function mockExecutor() {
   const container = { id: 'c1', name: 'web', state: 'running' };
@@ -421,6 +451,19 @@ export function mockExecutor() {
       action: 'restart',
       state: 'restarting',
     }),
+    getProxmoxClusterStatus: vi
+      .fn()
+      .mockResolvedValue({ name: 'lab', clustered: true, quorate: true, nodes: [] }),
+    listProxmoxNodes: vi.fn().mockResolvedValue({ nodes: [] }),
+    listProxmoxGuests: vi.fn().mockResolvedValue({ guests: [] }),
+    getProxmoxGuestStatus: vi.fn().mockResolvedValue({ vmid: 101, status: 'running' }),
+    requestProxmoxPowerConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    startProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('start')),
+    shutdownProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('shutdown')),
+    rebootProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('reboot')),
+    stopProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('stop')),
   };
 }
 

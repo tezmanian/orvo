@@ -6,6 +6,7 @@ import {
   ExecutorActionError,
   ExecutorClient,
   type ExecutorActor,
+  type ProxmoxDestructivePowerAction,
 } from '../executor/executor.client.js';
 import { PluginCatalogService } from './plugin-catalog.service.js';
 import { PluginSupervisorService } from './plugin-supervisor.service.js';
@@ -15,6 +16,9 @@ import {
   executorInvokeParamsSchema,
   isPluginMethod,
   macPattern,
+  PROXMOX_MAX_VMID,
+  PROXMOX_MIN_VMID,
+  proxmoxNodePattern,
 } from './rpc/protocol.js';
 import { RpcHandlerError } from './rpc/transport.js';
 
@@ -80,11 +84,40 @@ export function parseUnifiResource(
   };
 }
 
+/** Resource kind of one Proxmox VM or container; ids carry cluster, node, type and vmid. */
+export const PROXMOX_GUEST_KIND = 'proxmox.guest';
+
+/** Cluster name; same pattern as the executor. */
+const proxmoxClusterPattern = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
+
+/**
+ * `<cluster>:<node>:<type>:<vmid>`; cluster and node have no colon, so the
+ * split is unambiguous. Anything that does not match the executor's patterns
+ * is rejected, so the broker never forwards a value the executor would refuse.
+ */
+export function parseProxmoxResource(
+  id: string,
+): { cluster: string; node: string; type: 'qemu' | 'lxc'; vmid: number } | undefined {
+  const parts = id.split(':');
+  if (parts.length !== 4) return undefined;
+  const [cluster, node, type, rawVmid] = parts as [string, string, string, string];
+  if (!proxmoxClusterPattern.test(cluster) || !proxmoxNodePattern.test(node)) return undefined;
+  if (type !== 'qemu' && type !== 'lxc') return undefined;
+  if (!/^[1-9][0-9]{0,8}$/.test(rawVmid)) return undefined;
+  const vmid = Number(rawVmid);
+  if (vmid < PROXMOX_MIN_VMID || vmid > PROXMOX_MAX_VMID) return undefined;
+  return { cluster, node, type, vmid };
+}
+
 const WRITE_ACTIONS = new Set([
   'docker.container.start',
   'docker.container.stop',
   'docker.container.restart',
   'unifi.device.restart',
+  'proxmox.guest.start',
+  'proxmox.guest.shutdown',
+  'proxmox.guest.reboot',
+  'proxmox.guest.stop',
 ]);
 
 function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
@@ -100,8 +133,8 @@ function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
  * - the plugin needs the approved permission `executor.invoke`;
  * - the action comes from a fixed allowlist (no generic request exists);
  * - writes may only target the invoked resource itself, reads only its host
- *   (UniFi: its endpoint and site);
- * - stop/restart only if the invoked action is `destructive` and the user sent
+ *   (UniFi: its endpoint and site; Proxmox: its cluster);
+ * - stop/restart (Proxmox: shutdown/reboot/stop) only if the invoked action is `destructive` and the user sent
  *   `confirm: true`; the core fetches the confirmation token itself and it
  *   never reaches the plugin;
  * - at most {@link MAX_EXECUTOR_CALLS_PER_INVOKE} calls, none after the deadline.
@@ -191,10 +224,11 @@ export class ExecutorBroker {
       return 'permission_not_approved';
     }
     if (context.resourceKind === UNIFI_DEVICE_KIND) return this.unifiRefusal(context, call);
+    if (context.resourceKind === PROXMOX_GUEST_KIND) return this.proxmoxRefusal(context, call);
     if (context.resourceKind !== DOCKER_CONTAINER_KIND) return 'resource_without_host';
     const resource = parseDockerResource(context.resourceId);
     if (!resource) return 'resource_without_host';
-    if (call.action.startsWith('unifi.')) return 'out_of_scope';
+    if (!call.action.startsWith('docker.')) return 'out_of_scope';
     if (call.host !== resource.host) return 'out_of_scope';
     if (WRITE_ACTIONS.has(call.action)) {
       if (call.args.id !== resource.container) return 'out_of_scope';
@@ -231,11 +265,49 @@ export class ExecutorBroker {
     }
   }
 
+  /** Scope of a `proxmox.guest` resource: its cluster, its own guest for writes. */
+  private proxmoxRefusal(context: InvokeContext, call: ExecutorInvokeParams): string | undefined {
+    const resource = parseProxmoxResource(context.resourceId);
+    if (!resource) return 'resource_without_host';
+    if (!call.action.startsWith('proxmox.')) return 'out_of_scope';
+    if (call.host !== resource.cluster) return 'out_of_scope';
+    const { node, type, vmid, id, all, site, mac } = call.args;
+    if (id !== undefined || all !== undefined || site !== undefined || mac !== undefined) {
+      return 'invalid_args';
+    }
+    switch (call.action) {
+      case 'proxmox.cluster.status':
+      case 'proxmox.node.list':
+        return node !== undefined || type !== undefined || vmid !== undefined
+          ? 'invalid_args'
+          : undefined;
+      case 'proxmox.guest.list':
+        return vmid !== undefined ? 'invalid_args' : undefined;
+      case 'proxmox.guest.status':
+      case 'proxmox.guest.start':
+      case 'proxmox.guest.shutdown':
+      case 'proxmox.guest.reboot':
+      case 'proxmox.guest.stop': {
+        if (node === undefined || type === undefined || vmid === undefined) return 'invalid_args';
+        if (node !== resource.node || type !== resource.type || vmid !== resource.vmid) {
+          return 'out_of_scope';
+        }
+        if (call.action === 'proxmox.guest.status' || call.action === 'proxmox.guest.start') {
+          return undefined;
+        }
+        return context.destructive && context.confirmed ? undefined : 'confirmation_missing';
+      }
+      default:
+        return 'out_of_scope';
+    }
+  }
+
   private async execute(context: InvokeContext, call: ExecutorInvokeParams): Promise<unknown> {
     const actor = context.actor;
     const id = call.args.id ?? '';
     const site = call.args.site ?? '';
     const mac = call.args.mac ?? '';
+    const { node = '', type = '', vmid = 0 } = call.args;
     switch (call.action) {
       case 'docker.container.list':
         return await this.executor.listContainers(actor, call.host, call.args.all ?? false);
@@ -267,6 +339,55 @@ export class ExecutorBroker {
           mac,
         );
         return await this.executor.restartUnifiDevice(actor, call.host, site, mac, token);
+      }
+      case 'proxmox.cluster.status':
+        return await this.executor.getProxmoxClusterStatus(actor, call.host);
+      case 'proxmox.node.list':
+        return await this.executor.listProxmoxNodes(actor, call.host);
+      case 'proxmox.guest.list':
+        return await this.executor.listProxmoxGuests(actor, call.host, {
+          ...(call.args.type !== undefined ? { type: call.args.type } : {}),
+          ...(call.args.node !== undefined ? { node: call.args.node } : {}),
+        });
+      case 'proxmox.guest.status':
+        return await this.executor.getProxmoxGuestStatus(actor, call.host, node, type, vmid);
+      case 'proxmox.guest.start':
+        return await this.executor.startProxmoxGuest(actor, call.host, node, type, vmid);
+      case 'proxmox.guest.shutdown':
+      case 'proxmox.guest.reboot':
+      case 'proxmox.guest.stop': {
+        // The token is fetched here and goes straight to the executor, never to the plugin.
+        const verb = call.action.slice('proxmox.guest.'.length) as ProxmoxDestructivePowerAction;
+        const { token } = await this.executor.requestProxmoxPowerConfirmation(
+          actor,
+          call.host,
+          verb,
+          node,
+          type,
+          vmid,
+        );
+        switch (verb) {
+          case 'shutdown':
+            return await this.executor.shutdownProxmoxGuest(
+              actor,
+              call.host,
+              node,
+              type,
+              vmid,
+              token,
+            );
+          case 'reboot':
+            return await this.executor.rebootProxmoxGuest(
+              actor,
+              call.host,
+              node,
+              type,
+              vmid,
+              token,
+            );
+          case 'stop':
+            return await this.executor.stopProxmoxGuest(actor, call.host, node, type, vmid, token);
+        }
       }
     }
   }
@@ -300,6 +421,14 @@ export class ExecutorBroker {
           ...(call.args.id !== undefined ? { containerId: call.args.id } : {}),
           ...(call.args.site !== undefined ? { site: call.args.site } : {}),
           ...(call.args.mac !== undefined ? { mac: call.args.mac } : {}),
+          ...(call.action.startsWith('proxmox.')
+            ? {
+                cluster: call.host,
+                ...(call.args.node !== undefined ? { node: call.args.node } : {}),
+                ...(call.args.type !== undefined ? { type: call.args.type } : {}),
+                ...(call.args.vmid !== undefined ? { vmid: call.args.vmid } : {}),
+              }
+            : {}),
           ...(context
             ? { resourceKind: context.resourceKind, resourceId: context.resourceId }
             : {}),
