@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Syntax-checks the shell scripts, runs shellcheck if installed and runs the
-# installer tests (local files only, no network).
+# installer and deployment policy tests (local files only, no network).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,3 +17,4 @@ else
 fi
 
 bash scripts/test-install-agent.sh
+bash scripts/test-deploy.sh

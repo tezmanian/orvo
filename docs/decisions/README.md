@@ -21,5 +21,6 @@ Consequences.
 | 0011 | [Executor streaming actions and Docker container control](0011-executor-streaming-actions.md)            | Accepted |
 | 0012 | [Audit log for all state-changing actions](0012-audit.md)                                                | Accepted |
 | 0013 | [Host agent: enrolment, agent listener and fixed host actions](0013-host-agent.md)                       | Accepted |
+| 0014 | [Docker Compose deployment for homelabs](0014-compose-deployment.md)                                     | Accepted |
 | 0015 | [Kubernetes access: standard library client and JSON-only kubeconfig](0015-kubernetes-access.md)         | Accepted |
 | 0016 | [Kubernetes mutations and pod log streaming](0016-kubernetes-mutations-and-log-streaming.md)             | Accepted |

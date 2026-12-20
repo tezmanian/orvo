@@ -10,6 +10,7 @@ combine them ("add this LXC to my tailnet").
 - What Orvo does: [SPEC.md](SPEC.md)
 - How it is built: [ARCHITECTURE.md](ARCHITECTURE.md)
 - Decisions: [docs/decisions](docs/decisions)
+- Running Orvo with Docker Compose (install, upgrade, backup, restore, LAN/Tailscale with TLS): [deploy/README.md](deploy/README.md)
 - Installing the host agent (checksum-verified, never piped into a shell): [docs/host-agent.md](docs/host-agent.md)
 - Rules for contributors and coding agents: [AGENTS.md](AGENTS.md)
 

@@ -1,0 +1,20 @@
+# Build context is the repository root. Keep secrets, state and local tooling
+# out of the context (and therefore out of every image layer).
+**/node_modules
+**/.next
+**/dist
+**/coverage
+**/*.tsbuildinfo
+.git
+.github
+.quine
+.specify
+.claude
+**/.env
+**/.env.*
+!**/.env.example
+**/*.pem
+**/*.key
+**/data
+deploy/.env
+services/executor/bin

@@ -4,6 +4,8 @@
 //	                        credential encryption key (existing ones are kept
 //	                        unless -force)
 //	executor rotate-client  issue a new API client certificate, revoke the old
+//	executor healthcheck    exit 0 if the local listener accepts TCP connections
+//	                        (container health checks; sends no request)
 //	executor serve          run the HTTPS server (default); with -agent-listener or
 //	                        ORVO_EXECUTOR_AGENT_ADDR also the host agent listener;
 //	                        refuses to start without a valid credential key
@@ -50,10 +52,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runInit(args, stdout, stderr)
 	case "rotate-client":
 		return runRotateClient(args, stdout, stderr)
+	case "healthcheck":
+		return runHealthcheck(stderr)
 	case "serve":
 		return runServe(args, stderr)
 	default:
-		fmt.Fprintf(stderr, "unknown command %q; use init, rotate-client or serve\n", cmd)
+		fmt.Fprintf(stderr, "unknown command %q; use init, rotate-client, healthcheck or serve\n", cmd)
 		return 2
 	}
 }
