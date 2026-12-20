@@ -1,3 +1,5 @@
+| `unifi.device.restart` | `site`, `mac` (both required) | `site`, `mac`, `action: "restart"`, `state: "restarting"` |
+
 # Orvo - Architecture
 
 See [SPEC.md](SPEC.md) for goals and the security baseline. Decisions with their
@@ -48,7 +50,14 @@ reasoning are in [docs/decisions](docs/decisions).
   `GET /api/auth/me` from the server components (`(app)/layout.tsx`, login and
   setup pages). Users with pending TOTP enrolment are sent to `/setup`.
 - **UI**: shadcn/ui components in `src/components/ui`, dark theme by default,
-  sidebar built from `coreNavigation` (passed as props so plugins can extend it).
+  sidebar built from the fixed `coreNavigation` (passed as props): Overview,
+  Workloads, Hosts, Network, and pinned at the bottom Activity and Settings.
+  Plugins never append sidebar entries; their views appear inside the fixed
+  sections, and the source (e.g. the Docker host) is a filter on the page
+  (decision of #67). Credentials, Agents and Plugins are reached via Settings.
+  Hosts, Network and Activity are empty placeholder pages for now. The topbar
+  has a "Search or jump" button (Ctrl/Cmd+K hint) that is only a shell until the
+  command palette exists.
 
 ## Trust boundaries
 
@@ -383,9 +392,9 @@ confirmationToken?}`, the only execution endpoint. Answer `{result}`.
 - `POST /actions/stream`: same envelope and checks, for streaming actions only
   (see "Streaming actions" below). Non-streaming actions are rejected here and
   streaming actions on `/actions`.
-- `POST /confirmations`: `{user, role, action, target}`. The API calls it only
+- `POST /confirmations`: `{user, role, action, target, params?}`. The API calls it only
   after the user confirmed in the UI. The action must exist, be `destructive`
-  and be allowed for the role. Answer `{token, expiresAt}`.
+  and be allowed for the role; `params` (the params of the intended action) are validated with the action schema. Answer `{token, expiresAt}`.
 
 **Check order** in `/actions` and `/actions/stream` (one shared function): envelope, action lookup, role, params, then (for
 destructive actions) the confirmation token, then the handler. The token is
@@ -393,7 +402,9 @@ consumed only after role and params passed.
 
 **Confirmation tokens.** 32 random bytes (base64url), only the SHA-256 hash is
 kept, in memory only (a restart invalidates open tokens; one executor instance).
-Bound to user + action + target, valid for 60 s, single use, at most 1024 open
+Bound to user + action + target + a SHA-256 digest of the validated params
+(canonical JSON, sorted keys, no whitespace; compared in constant time), valid
+for 60 s, single use, at most 1024 open
 tokens. Fail closed: every consume attempt removes the token, so a token
 presented with a wrong binding cannot be used afterwards. Expired, reused,
 mismatching and unknown tokens all give the same external error.
@@ -720,6 +731,333 @@ path or action pass-through and no credential in the web app.
   does not buffer SSE and `compress` stays at its default. Compression of
   other responses belongs to the reverse proxy (#23).
 
+## Proxmox integration
+
+`services/executor/internal/proxmox` talks to the Proxmox VE API with the
+standard library only. Part 1 of the integration is read-only: a client and four
+actions; part 2 adds the guest power actions (below). The plugin follows in a later part. The API token is a
+credential and therefore lives only in the executor's vault (ADR 0002, 0008,
+0009); the token privileges are documented in
+`docs/proxmox-token-privileges.md`.
+
+**Read actions** (all `viewer`, not destructive; the target is the cluster name):
+
+- `proxmox.cluster.status` (no params) -> `{name, clustered, quorate, nodes: [{name, online, local}]}`.
+  A standalone node has `clustered: false` and an empty name.
+- `proxmox.node.list` (no params) -> `{nodes: [{name, status, cpu, maxcpu, mem, maxmem, uptimeSeconds}]}`,
+  sorted by name. Offline nodes report zero metrics.
+- `proxmox.guest.list` (`type`: `qemu`|`lxc`|`all`, `node`: optional) ->
+  `{guests: [{vmid, name, node, type, status, cpu, mem, maxmem, uptimeSeconds, template}]}`.
+  VMs and containers are merged (one call to `/cluster/resources?type=vm`) and
+  sorted by `vmid`.
+- `proxmox.guest.status` (`node`: host name, `vmid`: 100..999999999, `type`:
+  `qemu`|`lxc`; all required) -> `{vmid, name, node, type, status, cpu, cpus, mem, maxmem, uptimeSeconds}`.
+
+Parameter names (`node`, `vmid`, `type`) are fixed here; later parts and the
+plugin manifest reuse them. No action takes a path, URL or command: the client
+has two fixed request functions (`get`, GET only; `post`, power verbs only, see below), both with fixed paths below
+`/api2/json`); node names and vmids are validated by the schema, checked again
+and path-escaped.
+
+**Power actions (part 2).** `proxmox.guest.start`, `proxmox.guest.shutdown`,
+`proxmox.guest.reboot` and `proxmox.guest.stop` take the same required
+parameters as `proxmox.guest.status` (`node`, `vmid`, `type`) and return
+`{vmid, node, type, action, status, upid}`. All are `operator`; `shutdown`,
+`reboot` and `stop` are `destructive`, `start` is not.
+
+- Confirmation: for the destructive verbs the token is bound to user, action,
+  target (cluster) and the params digest, i.e. to node, type and vmid. A token
+  for another guest, node, type, cluster or verb is `confirmation_invalid`; no
+  token is `confirmation_required`. Both are rejected before any request leaves
+  the executor, and `start` needs no token.
+- Request: `POST /nodes/{node}/{qemu|lxc}/{vmid}/status/{start|shutdown|reboot|stop}`
+  without body or parameters. The client has a second fixed function, `post`,
+  which builds exactly this path from the validated node, type and vmid and a
+  verb from a four-element allowlist. It takes no path, body or query, and a
+  source test pins `MethodPost` to that function. `get` stays GET only. A POST is
+  never retried.
+- Idempotency: the executor first reads the guest status. `start` on a running
+  guest and `shutdown`/`stop` on a stopped guest send nothing and return
+  `status: "already_in_target_state"` (and no `upid`); the call is still
+  audited. If the state changes between that read and the POST and Proxmox
+  rejects the call, the status is read once more and the same result is
+  returned when the guest is now in the target state. `reboot` has no target
+  state and always goes to Proxmox.
+- Tasks: Proxmox answers with a UPID (format checked with a regular expression;
+  anything else is `upstream_error`). The executor polls
+  `GET /nodes/{node}/tasks/{upid}/status` (UPID path-escaped) every second until
+  `status` is `stopped`. `exitstatus` `OK` returns `status: "completed"` with
+  the `upid`; any other exit status is `upstream_error` with a short, sanitised
+  reason. The poll deadline is 20 s and a whole power call is capped at 25 s,
+  both below the 30 s the API grants a plugin invocation. On expiry the result
+  is `upstream_timeout`; the task keeps running, its UPID is named in the
+  reason (audit log only) and nothing is sent again.
+- Audit: the dispatcher writes one entry per call (success, idempotent no-op,
+  failure, rejection) with `destructive` as registered and, for accepted calls,
+  `details` `node`, `type`, `vmid` and `result` (`completed` or
+  `already_in_target_state`).
+- Credential: the read-only token is not enough. Power actions need
+  `VM.PowerMgmt`; without it Proxmox answers 401/403 and the action fails with
+  `upstream_error` and a hint to the privilege. See
+  `docs/proxmox-token-privileges.md`.
+
+**Device restart (`unifi.device.restart`).** `operator`, destructive (ADR 0009).
+
+- Parameters: `site` (required, same pattern as above; there is no implicit
+  `default`, so the token request and the action always hash the same
+  params) and `mac` (required, exactly six lower-case hex pairs separated by
+  `:`; upper case, other separators, whitespace and path/query/JSON characters
+  are `invalid_params` on both the confirmation request and the action).
+  Callers (the API) normalise the MAC to lower case before they request the
+  token, so the params digest is identical on both calls.
+- Confirmation: the token is bound to user, action, endpoint name (target) and
+  the params digest, i.e. to `site` and `mac`. Without a token, with an
+  unknown, expired, reused or differently bound token the action is rejected
+  before any request reaches the controller. A rejected role or invalid
+  params do not consume the token.
+- Request: exactly one `POST <prefix>/api/s/{site}/cmd/devmgr` with the fixed
+  body `{"cmd":"restart","mac":"<mac>"}` (a Go struct, no free command field;
+  `cmd` is neither an action nor a parameter name). Authentication is the same
+  as for reads (`X-API-KEY`, or session cookie plus `X-CSRF-Token`). After a
+  401 with cookie login the client logs in again and sends the request once
+  more; a timeout is reported as `upstream_timeout` and never retried, because
+  it is unknown whether the device restarted. The response must be HTTP 200,
+  `application/json` with `meta.rc == "ok"`; 404 is `not_found`, everything
+  else `upstream_error`.
+- Audit: besides the usual fields (user, role, action, target = endpoint,
+  `destructive: true`, outcome) the entry carries `details` with `site` and
+  `mac` (see below). No credential, session, CSRF token, confirmation token
+  or URL is logged.
+- Credential: restart needs a controller account or API key that may restart
+  devices (device write permission). The read-only user recommended for the
+  read actions is not enough; the controller then answers 401/403 and the
+  action fails with `upstream_error`.
+
+**Audit details.** `audit.Entry` has an optional `Details` list. An action
+declares the fixed keys it may use in `Spec.AuditKeys` (here `site`, `mac`) and
+the handler sets them with `action.AddAuditDetail(ctx, key, value)`. Undeclared
+keys are dropped, values must be printable ASCII of at most 64 bytes, and the
+collector exists only after role, params and token were accepted, so rejected
+calls never carry details. The log format is unchanged for entries without
+details; otherwise a `details` group is added (for example
+`"details":{"site":"default","mac":"aa:bb:cc:00:00:01"}`). Details are for
+values that are not secret; handlers must never pass secrets.
+
+**DTOs.** Upstream responses are decoded into explicit structs and validated
+(required fields, `type` in `qemu|lxc`, `vmid` in range, status allowlist,
+no negative numbers, 0/1 flags). Unknown fields are ignored and never passed
+on; configuration, cloud-init and similar data are not mapped. A violation is
+`upstream_error`.
+
+**Configuration.** `<data-dir>/proxmox.json` (override:
+`ORVO_EXECUTOR_PROXMOX_CONFIG`). A missing file means no Proxmox actions; an
+invalid file, a missing vault entry, an entry that is not of type
+`proxmox.token` or a malformed secret stops the executor (no silent fallback).
+An unreachable cluster is not a start-up error; it is reported per action.
+Unknown fields are rejected; the file must not be accessible by group/others
+(mode 0600) and holds no secret.
+
+```json
+{
+  "clusters": [
+    {
+      "name": "homelab",
+      "host": "pve1.lan:8006",
+      "credentialId": "<id of a proxmox.token vault entry>",
+      "caCert": "/etc/orvo/pve-ca.pem",
+      "timeoutSeconds": 10
+    }
+  ]
+}
+```
+
+`host` is `host:port` without scheme. `timeoutSeconds` defaults to 10 (max 120).
+The vault secret has the form `user@realm!tokenname=uuid`, is read from the
+vault for every request and sent as `Authorization: PVEAPIToken=...`. It never
+appears in errors, reasons or logs; only the number of clusters is logged at
+start-up.
+
+**TLS.** TLS >= 1.2, no proxy from the environment, redirects are not followed.
+Exactly one of two modes is required per cluster:
+
+- `caCert`: normal verification against the given CA file.
+- `fingerprintSha256`: pinning of the SHA-256 of the server's leaf certificate
+  (64 hex digits, colons allowed), for Proxmox's self-signed certificate. This
+  is the only place that sets `InsecureSkipVerify`, and only together with a
+  `VerifyConnection` callback that compares the fingerprint in constant time on
+  every handshake and fails closed (no certificate or a mismatch is an error).
+  Names and validity dates are not checked in this mode.
+
+There is no option to disable verification.
+
+**Errors and limits.** Unknown cluster or guest (404): `not_found`. Refused
+connection, TLS failure (untrusted CA, wrong fingerprint): `upstream_unavailable`
+(502). Timeout: `upstream_timeout` (504). 401/403 (token or privileges),
+other status codes, redirects, invalid JSON, oversized (> 8 MiB) or invalid
+responses: `upstream_error` (502). External messages are generic; status
+codes and transport details appear only in the action log (`reason`), never
+the token or the request URL. The actions do not change state, so the dispatch
+audit entry is the only log entry.
+
+## UniFi integration
+
+Parts 1 and 2 of the UniFi plugin: the executor can read sites, devices and
+clients of a local UniFi Network controller or UniFi OS console and restart a
+device (destructive, confirmed, audited). The API broker
+(`core.executor.invoke`, see Plugin host) passes these four actions on to
+plugins; the plugin itself follows in a later ticket. Package: `services/executor/internal/unifi`
+(standard library only).
+
+**Configuration.** Named controllers come from `<data-dir>/unifi.json`
+(override: `ORVO_EXECUTOR_UNIFI_CONFIG`; mode 0600, max 64 KiB, unknown fields
+rejected, max 32 endpoints). The file holds no secrets:
+
+```json
+{
+  "endpoints": [
+    {
+      "name": "home",
+      "url": "https://192.168.1.1",
+      "credential": "unifi-home",
+      "variant": "unifios",
+      "fingerprintSha256": "<64 hex characters>",
+      "timeoutSeconds": 10
+    }
+  ]
+}
+```
+
+- `url`: `https` only, host and optional port; no userinfo, path, query.
+- `credential`: ID of a credential store entry of type `unifi.login`.
+- `variant`: `unifios` (paths below `/proxy/network`) or `classic`.
+- Exactly one of `caCert` (PEM file) or `fingerprintSha256`. Neither, both or a
+  malformed pin is a configuration error and the executor does not start. A
+  missing file means no UniFi actions. An unreachable controller is not a
+  start-up error; it is reported per action.
+
+**Credential format.** The secret of a `unifi.login` entry is JSON with exactly
+one of two shapes, validated strictly (unknown fields rejected, fields
+limited to 1 KiB):
+
+- `{"apiKey": "..."}` - official local API key, sent as `X-API-KEY`.
+- `{"username": "...", "password": "..."}` - local user fallback. The client
+  logs in once (`/api/auth/login` for UniFi OS, `/api/login` for classic),
+  keeps the session cookie in a cookie jar, forwards the CSRF token and logs in
+  again exactly once after a 401. The login POST and the restart POST (below) are
+  the only non-GET requests of the package; their paths and body shapes are
+  fixed.
+
+The secret is read from the store whenever it is needed, so a rotated
+credential applies without a restart. A missing entry, a wrong type or an
+invalid format yields `upstream_error` without any secret in the message.
+
+**TLS.** Minimum TLS 1.2, no redirects, no proxy from the environment.
+
+- CA mode: standard chain and host name verification against `caCert`.
+- Pin mode: controllers are usually self-signed, so the chain check would
+  always fail. `InsecureSkipVerify` is set only together with a
+  `VerifyConnection` callback that compares the SHA-256 of the leaf certificate
+  (DER) with the pin in constant time and fails closed (no certificate, wrong
+  or malformed pin). The pin replaces the chain check.
+
+**Actions** (target = endpoint name; unknown endpoint is `not_found`). The
+three list actions are read-only and need `viewer`; `unifi.device.restart` is
+the only state-changing action:
+
+| Action              | Parameters                           | Result                                                             |
+| ------------------- | ------------------------------------ | ------------------------------------------------------------------ |
+| `unifi.site.list`   | -                                    | sites: id, name, description                                       |
+| `unifi.device.list` | `site` (optional, default `default`) | devices: id, name, model, ip, mac, status, uptimeSeconds, firmware |
+| `unifi.client.list` | `site` (optional, default `default`) | clients: name, ip, mac, connection (`wired`/`wireless`), ssid      |
+
+Fixed GET paths (UniFi OS prefix `/proxy/network`, classic without it):
+`/api/self/sites`, `/api/s/{site}/stat/device`, `/api/s/{site}/stat/sta`. The
+`site` parameter must match `^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$` and is
+path-escaped.
+
+**Response validation.** Bodies are limited to 4 MiB (larger is an error); the
+content type must be `application/json`; the envelope must contain
+`meta.rc == "ok"` and a `data` array. Only the fields above are copied into
+the output DTOs, strings are stripped of control characters and cut to 128
+characters, lists are cut at 2000 entries (`truncated: true`). Unknown
+upstream fields are ignored; raw controller data never leaves the package.
+Failures map to `upstream_unavailable` (connection, TLS), `upstream_timeout`
+and `upstream_error`; the caller only sees fixed messages, never URLs, cookies,
+tokens or passwords (Go `url.Error` texts are not forwarded).
+
+## Kubernetes access (executor)
+
+`services/executor/internal/kubernetes` reads existing clusters (for example
+k3s). There is no provisioning, no manifest apply and no exec into pods.
+Decisions: [ADR 0015](docs/decisions/0015-kubernetes-access.md),
+[ADR 0016](docs/decisions/0016-kubernetes-mutations-and-log-streaming.md).
+
+**Credentials stay in the executor.** The cluster credential is a credential of
+type `kubeconfig` in the credential store (ADR 0002). API, web and plugins only
+know its ID. `<data-dir>/kubernetes.json` (override:
+`ORVO_EXECUTOR_KUBERNETES_CONFIG`) maps a cluster name to a `credentialRef`; it
+contains no secrets. A missing file means no Kubernetes actions, an invalid file
+stops the executor. The kubeconfig is decrypted and parsed per call.
+
+```json
+{
+  "clusters": [{ "name": "homelab", "credentialRef": "<credential id>", "timeoutSeconds": 10 }]
+}
+```
+
+**kubeconfig format.** JSON only (no YAML parser in the executor). Convert with
+`kubectl config view --raw --flatten --minify -o json`. Only known fields are
+accepted. Rejected: `exec`, `auth-provider`, `tokenFile`, file paths (only
+`*-data` fields), username/password, impersonation, `proxy-url`,
+`insecure-skip-tls-verify: true`, non-`https` servers and servers with a path.
+Authentication is a bearer `token` or `client-certificate-data` plus
+`client-key-data` (exactly one).
+
+**Client.** Standard library only. TLS >= 1.2 with the CA from the kubeconfig,
+no proxy from the environment, no redirects. Requests must match a fixed
+allowlist of full (method, path) pairs ([ADR 0016](docs/decisions/0016-kubernetes-mutations-and-log-streaming.md)):
+GET `/api/v1/namespaces`,
+`/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets,daemonsets}`,
+`/api/v1/namespaces/{ns}/pods` and `/api/v1/namespaces/{ns}/pods/{pod}/log`;
+PATCH `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets,daemonsets}/{name}`
+and `/apis/apps/v1/namespaces/{ns}/{deployments,statefulsets}/{name}/scale`.
+A test pins the table. PATCH is never retried. Limits: 4 MiB per response,
+request timeout (default 10 s, max 120 s), `limit=500` and at most 500 entries
+per list (`truncated` flag).
+
+**Actions** (target = cluster name):
+
+- `k8s.namespace.list` (viewer, no params) -> `{namespaces, truncated}`
+- `k8s.workload.list` (viewer; `namespace`: DNS-1123 label, max 63; `kind`:
+  `deployment`, `statefulset` or `daemonset`) -> `{workloads, truncated}`
+- `k8s.pod.list` (viewer; `namespace`) -> `{pods, truncated}`
+- `k8s.pod.logs` (viewer, streaming via `POST /actions/stream`; `namespace`,
+  `pod`, optional `container`, `follow`, `tail` 0..5000 default 100, `since`
+  seconds up to 7 days). Executor limits: 5 min, 16 MiB, 64 KiB per line.
+  Frames carry the timestamp separately; lines are never logged. Audit:
+  `stream_start` / `stream_end`.
+- `k8s.workload.restart` (operator, destructive, confirmation token; `namespace`,
+  `kind`, `name`) -> `{kind, namespace, name, restartedAt}`. Fixed strategic
+  merge patch that sets only the pod template annotation
+  `kubectl.kubernetes.io/restartedAt`.
+- `k8s.workload.scale` (operator, destructive, confirmation token; `namespace`,
+  `kind` deployment or statefulset, `name`, `replicas` 0..50) ->
+  `{kind, namespace, name, replicas}`. Fixed merge patch `{"spec":{"replicas":N}}`
+  on the scale subresource.
+
+Needed Kubernetes RBAC besides the read rights: `get` on `pods/log`, `patch` on
+`deployments`, `statefulsets`, `daemonsets` and on `deployments/scale`,
+`statefulsets/scale`.
+
+Results are small DTOs (name, namespace, replicas/ready, phase, restarts,
+node, `createdAt`); raw Kubernetes JSON, env and annotations never leave the
+executor.
+
+**Errors.** Unknown cluster or 404: `not_found`. 401/403 and other statuses:
+`upstream_error`. Timeout: `upstream_timeout`. Connection or TLS failure, or an
+unusable credential: `upstream_unavailable`. Messages are generic; response
+bodies, tokens and certificates never appear in errors or logs.
+
 ## Plugin host: catalog and approval
 
 `apps/api/src/plugins` (ADR 0003). This part only knows which plugins
@@ -754,6 +1092,18 @@ exist and whether the admin allowed them; it starts no process (see below).
   and new permissions.
 - Scans and admin actions are serialised in the service; state changes are
   compare-and-set in the repository.
+
+**Web.** Settings > Plugins (`/settings/plugins`, admins only, linked from the
+settings overview, not a sidebar entry) lists every plugin with state, process
+status, requested versus approved permissions and errors (manifest errors,
+missing directory, last runtime error). Admins can rescan, approve, deny, enable
+and disable; the actions offered follow the state (`lib/plugins/logic.ts`).
+Approving opens a confirmation dialog that lists the requested permissions and
+sends `POST /api/plugins/:id/approve` with exactly that set only after the
+explicit click; on failure (for example a manifest that changed meanwhile, 409)
+the list is reloaded. Plugin names, versions and errors are foreign input and
+are rendered as text only. Rendering of declarative plugin views is not part of
+this page.
 
 ## Plugin host: process supervision
 
@@ -887,7 +1237,12 @@ resourceId, input }` -> `{ data? }` (result at most 32 KiB). `invokeId` is the
   correlation id of this user call.
 - **`core.executor.invoke`** (plugin -> core, `ExecutorBroker`): `{ invokeId,
 action, host, args }` with `action` from the fixed list
-  `docker.container.{list,inspect,start,stop,restart}`; strict schema. The core
+  `docker.container.{list,inspect,start,stop,restart}` and
+  `unifi.{site.list,device.list,client.list,device.restart}`; strict schema.
+  `args` is checked per action family: Docker actions take `id`/`all` only,
+  UniFi actions `site`/`mac` only (the other family's fields are rejected).
+  `mac` is six hex pairs separated by `:`; it is lower-cased once at parsing, so
+  confirmation token request and action carry identical params. The core
   accepts it only while the user invoke named by `invokeId` of the same plugin is in
   flight; the actor (user id, role) always comes from that invoke, never from the
   plugin. The plugin needs the approved permission `executor.invoke`. Scope: a
@@ -900,13 +1255,109 @@ action, host, args }` with `action` from the fixed list
   mapped to `executor_error:<code>` (fixed codes, no executor text). All calls go
   through `ExecutorClient`; the plugin holds no credentials (ADR 0002).
   `container.exec` is a capability only and has no executor action.
+  A resource of kind `unifi.device` has the id `<endpoint>:<site>:<mac>`
+  (endpoint and site contain no `:`); `host` is the executor's UniFi endpoint
+  name. Scope: `host` must be the endpoint of the resource; `unifi.site.list`
+  only there; `unifi.device.list`/`unifi.client.list` only with `site` equal to
+  the site of the resource (a missing `site` is `invalid_args`, never the
+  executor's `default`); `unifi.device.restart` only for the resource's own
+  `site` and `mac`, only if the invoked action is `destructive` and the user
+  sent `confirm: true`. The core requests the token itself
+  (`requestUnifiRestartConfirmation`) and passes it only to the executor; it is
+  never part of the plugin reply, an error text, a log line or an audit entry.
+  Docker actions on a `unifi.device` resource and the reverse are
+  `out_of_scope`.
 - **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
   target = plugin id, details: action id, resource kind/id, result or rejection
   reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`
   for every broker write and every broker refusal (executor action, host,
-  container id, reason). The invoke route uses `@SkipAudit` because the
+  container id or site/mac, reason). The invoke route uses `@SkipAudit` because the
   service writes these entries itself. Input values are never audited. A failed audit write is
   logged and does not fail the call (fail open, ADR 0012).
+
+## Web design system
+
+`apps/web` uses the Orvo design tokens defined in `apps/web/src/app/globals.css`
+(dark is the only theme). Raw colours are allowed only in `globals.css` and the
+logo (`components/brand/logo.tsx`, `app/icon.svg`). The old shadcn names
+(`background`, `card`, `primary`, `destructive`, `border`, `input`, `ring`,
+`sidebar`, ...) remain as aliases onto the new tokens.
+
+| Token          | Hex       | Contrast on ground / surface / sidebar |
+| -------------- | --------- | -------------------------------------- |
+| `ground`       | `#0b0f14` | page background                        |
+| `surface`      | `#131a22` | cards, dialogs, tables                 |
+| `sidebar-bg`   | `#0e141b` | sidebar                                |
+| `line`         | `#2a3644` | decorative dividers (not text)         |
+| `input-border` | `#6b7c90` | 4.5 / 4.1 / 4.3 (needs 3:1)            |
+| `text`         | `#e8edf3` | 16.3 / 14.9 / 15.7                     |
+| `text-muted`   | `#a3b0bf` | 8.7 / 7.9 / 8.4                        |
+| `text-faint`   | `#8c9aab` | 6.7 / 6.1 / 6.5                        |
+| `signal`       | `#3ddc97` | 10.9 / 9.9 / 10.5                      |
+| `warning`      | `#f5b942` | 10.9 / 9.9 / 10.5                      |
+| `danger`       | `#ff7a7a` | 7.6 / 6.9 / 7.3                        |
+| `stopped`      | `#9aa7b8` | 7.9 / 7.2 / 7.6                        |
+| `signal-ink`   | `#06231a` | 9.4 on `signal` (primary button text)  |
+| `danger-ink`   | `#2b0707` | 7.3 on `danger` (danger button text)   |
+
+All text tokens meet 4.5:1 (WCAG 2.x); input border and focus ring (`signal`)
+meet 3:1. `apps/web/src/lib/contrast.test.ts` parses the hex values from
+`globals.css` and enforces these ratios, so changing a token that drops below
+the limit fails the tests. The active sidebar item and hover state use `text`
+on `line` (10.4:1); `text-muted` on `line` is 5.6:1
+(both text, 4.5:1); `danger` on `surface` is 6.9:1.
+
+`apps/web/src/lib/hard-colors.test.ts` scans `apps/web/src` (tests excluded) and
+fails on hex colours, `rgb()/hsl()`, Tailwind palette classes, `black`/`white`
+classes and gradients outside `globals.css` and `components/brand/logo.tsx`. The
+only other exception is `components/totp-qr.tsx` (black on white, so
+authenticator apps can scan the QR code).
+
+- Radii: controls 10 px (`rounded-control`), panels 14-16 px (`rounded-panel`).
+- Interactive elements have a minimum height of 44 px (`min-h-control`); table
+  rows use the same height (`.orvo-table`, `components/ui/table.tsx`).
+- Fonts via `next/font/google` in `layout.tsx`: Space Grotesk (`font-display`,
+  headings and wordmark), Inter (`font-sans`), JetBrains Mono (`font-mono`).
+  They are downloaded at build time and served by the app itself; there is no
+  request to Google at runtime. **The build therefore needs network access.**
+  For offline builds, switch to `next/font/local` with checked-in font files
+  (OFL licence).
+- Components: `Logo`/`LogoMark`, `StatusBadge` (dot plus word, mapping in
+  `lib/status.ts`), `Button` (`primary`, `secondary`, `danger`; the old
+  `default`, `destructive`, `outline`, `ghost`, `link` stay as compatible
+  variants), `Dialog`, `Card`, `Table`.
+- Rules: no gradients; the dialog backdrop is the only dimming/shadow layer;
+  `prefers-reduced-motion` disables transitions and animations; state is never
+  conveyed by colour alone.
+
+Follow-ups (not part of this change):
+
+- SDK changes (`navigation`, summary in `packages/plugin-sdk`).
+- Command palette behind "Search or jump", and dashboard cards.
+- Content for the Hosts, Network and Activity pages.
+- SDK change for plugin `navigation` / summary (placement of plugin views in
+  the fixed sections).
+- Remove the compatibility button variants.
+
+### Dashboard
+
+The overview page (`/`) shows one `PluginSummaryCard` per enabled plugin in a
+grid (`repeat(auto-fill, minmax(300px, 1fr))`), followed by "Needs attention"
+and "Recent actions". The summary contract lives in
+`apps/web/src/lib/dashboard/summary.ts` (zod): `id`, `name`, `abbr`, `status`
+(`connected` | `warning` | `not-configured`), at most three `metrics`
+(`label`/`value`) and exactly one `link`. Summaries are foreign input: strings
+are length-limited, invalid entries are dropped, links must be relative paths
+(single leading `/`; no `//`, scheme or backslash) and everything is rendered as
+text only. A plugin without summary renders the dimmed card "Set up in
+settings" (link to `/settings/plugins`). Dimming uses the `text-faint` token,
+not opacity: `text-faint` on `surface` is 6.1:1 (>= 4.5), `warning`/`signal` on
+`surface` 9.9:1, focus ring 3:1 (enforced by `contrast.test.ts`). Until #42
+there is no summary source, so the page shows dimmed cards and empty sections.
+
+Dashboard follow-ups: add `summary` and `navigation` to `packages/plugin-sdk`
+(needs human review), real summary source (#42), recent actions from the audit
+log, Docker summary.
 
 ## Conventions
 

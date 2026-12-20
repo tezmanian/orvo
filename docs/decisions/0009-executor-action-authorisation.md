@@ -30,3 +30,16 @@ approving the plan (2026-12-18), the operator set the following requirements.
   executor together.
 - A token presented with a wrong binding is lost; the API has to request a new
   one.
+
+Addendum (params binding): a confirmation token is additionally bound to a
+SHA-256 digest of the validated params of the action. `POST /confirmations`
+accepts the params of the intended action, validates them with the action's
+schema and stores only the digest; `/actions` recomputes it from its own
+validated params with the same function. The encoding is canonical (sorted
+keys, no whitespace, confirmation token not part of the params) and the digests
+are compared in constant time. A mismatch is reported as `confirmation_invalid`
+like any other bad token, and the token is consumed. This matters where the real
+object of an action is a param, e.g. the container ID of
+`docker.container.stop`, whose target is only the host: a token for container A
+cannot stop container B. Consequence: the API must send the same params when it
+requests the token as when it runs the action.

@@ -39,6 +39,11 @@ type Spec struct {
 	// (action.MaxParamsBytes) for this action. 0 keeps the default; the value
 	// must not exceed MaxParamsBytesCeiling.
 	MaxParamsBytes int
+
+	// AuditKeys lists the fixed, non-secret detail keys the handler may add
+	// to the audit entry with AddAuditDetail (for example "site"). Keys not
+	// listed here are dropped. Default: none.
+	AuditKeys []string
 }
 
 var nameRE = regexp.MustCompile(`^[a-z][a-z0-9]*\.[a-z][a-z0-9]*\.[a-z][a-z0-9]*$`)
@@ -95,6 +100,14 @@ func (r *Registry) Register(s Spec) error {
 	for _, f := range s.Schema {
 		if isForbidden(f.Name) {
 			return fmt.Errorf("action %q: parameter name %q is reserved", s.Name, f.Name)
+		}
+	}
+	if len(s.AuditKeys) > maxAuditKeys {
+		return fmt.Errorf("action %q: at most %d audit keys", s.Name, maxAuditKeys)
+	}
+	for _, k := range s.AuditKeys {
+		if !auditKeyRE.MatchString(k) {
+			return fmt.Errorf("action %q: invalid audit key %q", s.Name, k)
 		}
 	}
 	r.mu.Lock()

@@ -1,0 +1,7 @@
+{
+  "meta": {"rc": "ok"},
+  "data": [
+    {"_id": "5f1a2b3c4d5e6f7a8b9c0d1e", "name": "default", "desc": "Home", "role": "admin", "attr_hidden_id": "default", "num_new_alarms": 0},
+    {"_id": "6a1a2b3c4d5e6f7a8b9c0d2f", "name": "abc12def", "desc": "Garage", "role": "admin"}
+  ]
+}

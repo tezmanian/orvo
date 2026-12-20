@@ -96,7 +96,7 @@ export function DockerManager({ role }: { role: string | null }) {
         <CardContent className="space-y-4 pt-6">
           <div className="flex flex-wrap items-end gap-3">
             <label className="space-y-1 text-sm">
-              <span className="block text-muted-foreground">Host</span>
+              <span className="block text-text-muted">Source (host)</span>
               <select
                 className="h-9 rounded-md border bg-background px-2"
                 value={host ?? ''}
@@ -111,7 +111,7 @@ export function DockerManager({ role }: { role: string | null }) {
               </select>
             </label>
             <label className="space-y-1 text-sm">
-              <span className="block text-muted-foreground">Search</span>
+              <span className="block text-text-muted">Search</span>
               <Input
                 type="search"
                 placeholder="Name, image or ID"
@@ -120,7 +120,7 @@ export function DockerManager({ role }: { role: string | null }) {
               />
             </label>
             <label className="space-y-1 text-sm">
-              <span className="block text-muted-foreground">Status</span>
+              <span className="block text-text-muted">Status</span>
               <select
                 className="h-9 rounded-md border bg-background px-2"
                 value={filter.status}

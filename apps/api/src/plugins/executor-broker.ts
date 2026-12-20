@@ -14,6 +14,7 @@ import {
   type ExecutorInvokeParams,
   executorInvokeParamsSchema,
   isPluginMethod,
+  macPattern,
 } from './rpc/protocol.js';
 import { RpcHandlerError } from './rpc/transport.js';
 
@@ -57,10 +58,33 @@ export function parseDockerResource(id: string): { host: string; container: stri
   return { host: id.slice(0, at), container: id.slice(at + 1) };
 }
 
+/** Resource kind of one UniFi device; ids carry endpoint, site and MAC. */
+export const UNIFI_DEVICE_KIND = 'unifi.device';
+
+/**
+ * `<endpoint>:<site>:<mac>`; endpoint and site have no colon, so the split is
+ * unambiguous. The MAC (six hex pairs) is lower-cased.
+ */
+export function parseUnifiResource(
+  id: string,
+): { endpoint: string; site: string; mac: string } | undefined {
+  const first = id.indexOf(':');
+  const second = first < 0 ? -1 : id.indexOf(':', first + 1);
+  if (first <= 0 || second <= first + 1) return undefined;
+  const mac = id.slice(second + 1);
+  if (!macPattern.test(mac)) return undefined;
+  return {
+    endpoint: id.slice(0, first),
+    site: id.slice(first + 1, second),
+    mac: mac.toLowerCase(),
+  };
+}
+
 const WRITE_ACTIONS = new Set([
   'docker.container.start',
   'docker.container.stop',
   'docker.container.restart',
+  'unifi.device.restart',
 ]);
 
 function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
@@ -75,7 +99,8 @@ function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
  * - the call must carry the correlation id of a running invoke of THIS plugin;
  * - the plugin needs the approved permission `executor.invoke`;
  * - the action comes from a fixed allowlist (no generic request exists);
- * - writes may only target the invoked resource itself, reads only its host;
+ * - writes may only target the invoked resource itself, reads only its host
+ *   (UniFi: its endpoint and site);
  * - stop/restart only if the invoked action is `destructive` and the user sent
  *   `confirm: true`; the core fetches the confirmation token itself and it
  *   never reaches the plugin;
@@ -165,9 +190,11 @@ export class ExecutorBroker {
     } catch {
       return 'permission_not_approved';
     }
+    if (context.resourceKind === UNIFI_DEVICE_KIND) return this.unifiRefusal(context, call);
     if (context.resourceKind !== DOCKER_CONTAINER_KIND) return 'resource_without_host';
     const resource = parseDockerResource(context.resourceId);
     if (!resource) return 'resource_without_host';
+    if (call.action.startsWith('unifi.')) return 'out_of_scope';
     if (call.host !== resource.host) return 'out_of_scope';
     if (WRITE_ACTIONS.has(call.action)) {
       if (call.args.id !== resource.container) return 'out_of_scope';
@@ -180,9 +207,35 @@ export class ExecutorBroker {
     return undefined;
   }
 
+  /** Scope of a `unifi.device` resource: its endpoint, its site, its own device. */
+  private unifiRefusal(context: InvokeContext, call: ExecutorInvokeParams): string | undefined {
+    const resource = parseUnifiResource(context.resourceId);
+    if (!resource) return 'resource_without_host';
+    if (!call.action.startsWith('unifi.')) return 'out_of_scope';
+    if (call.host !== resource.endpoint) return 'out_of_scope';
+    const { site, mac } = call.args;
+    switch (call.action) {
+      case 'unifi.site.list':
+        return site !== undefined || mac !== undefined ? 'invalid_args' : undefined;
+      case 'unifi.device.list':
+      case 'unifi.client.list':
+        // A missing site is never "default": the executor would pick it silently.
+        if (site === undefined || mac !== undefined) return 'invalid_args';
+        return site === resource.site ? undefined : 'out_of_scope';
+      case 'unifi.device.restart':
+        if (site === undefined || mac === undefined) return 'invalid_args';
+        if (site !== resource.site || mac !== resource.mac) return 'out_of_scope';
+        return context.destructive && context.confirmed ? undefined : 'confirmation_missing';
+      default:
+        return 'out_of_scope';
+    }
+  }
+
   private async execute(context: InvokeContext, call: ExecutorInvokeParams): Promise<unknown> {
     const actor = context.actor;
     const id = call.args.id ?? '';
+    const site = call.args.site ?? '';
+    const mac = call.args.mac ?? '';
     switch (call.action) {
       case 'docker.container.list':
         return await this.executor.listContainers(actor, call.host, call.args.all ?? false);
@@ -192,12 +245,28 @@ export class ExecutorBroker {
         return await this.executor.startContainer(actor, call.host, id);
       case 'docker.container.stop': {
         // The token is fetched here and goes straight to the executor, never to the plugin.
-        const { token } = await this.executor.requestConfirmation(actor, 'stop', call.host);
+        const { token } = await this.executor.requestConfirmation(actor, 'stop', call.host, id);
         return await this.executor.stopContainer(actor, call.host, id, token);
       }
       case 'docker.container.restart': {
-        const { token } = await this.executor.requestConfirmation(actor, 'restart', call.host);
+        const { token } = await this.executor.requestConfirmation(actor, 'restart', call.host, id);
         return await this.executor.restartContainer(actor, call.host, id, token);
+      }
+      case 'unifi.site.list':
+        return await this.executor.listUnifiSites(actor, call.host);
+      case 'unifi.device.list':
+        return await this.executor.listUnifiDevices(actor, call.host, site);
+      case 'unifi.client.list':
+        return await this.executor.listUnifiClients(actor, call.host, site);
+      case 'unifi.device.restart': {
+        // Same as Docker: the token goes straight to the executor, never to the plugin.
+        const { token } = await this.executor.requestUnifiRestartConfirmation(
+          actor,
+          call.host,
+          site,
+          mac,
+        );
+        return await this.executor.restartUnifiDevice(actor, call.host, site, mac, token);
       }
     }
   }
@@ -229,6 +298,8 @@ export class ExecutorBroker {
           executorAction: call.action,
           host: call.host,
           ...(call.args.id !== undefined ? { containerId: call.args.id } : {}),
+          ...(call.args.site !== undefined ? { site: call.args.site } : {}),
+          ...(call.args.mac !== undefined ? { mac: call.args.mac } : {}),
           ...(context
             ? { resourceKind: context.resourceKind, resourceId: context.resourceId }
             : {}),

@@ -69,7 +69,7 @@ export function AddCredentialForm({ onChanged }: { onChanged: () => void }) {
             </option>
           ))}
         </select>
-        {errors.type ? <p className="text-xs text-red-300">{errors.type}</p> : null}
+        {errors.type ? <p className="text-xs text-danger">{errors.type}</p> : null}
       </div>
       <FormField
         id="cred-name"

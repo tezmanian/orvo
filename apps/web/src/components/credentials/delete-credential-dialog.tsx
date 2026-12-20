@@ -41,7 +41,7 @@ export function DeleteCredentialDialog({
   return (
     <Dialog
       open={entry !== null}
-      title="Delete credential?"
+      title={entry ? `Delete credential "${entry.name}"?` : 'Delete credential?'}
       onClose={() => dispatch({ type: 'cancel' })}
     >
       {entry ? (
@@ -62,11 +62,11 @@ export function DeleteCredentialDialog({
             </Button>
             <Button
               type="button"
-              variant="destructive"
+              variant="danger"
               disabled={busy}
               onClick={() => dispatch({ type: 'confirm' })}
             >
-              {busy ? 'Deleting…' : 'Delete'}
+              {busy ? 'Deleting…' : 'Delete credential'}
             </Button>
           </div>
         </div>

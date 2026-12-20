@@ -283,3 +283,47 @@ export type CreateAgentTokenResponse = z.infer<typeof createAgentTokenResponseSc
 
 export const agentRevokeResponseSchema = z.object({ revoked: z.literal(true) });
 export type RevokeResponse = z.infer<typeof agentRevokeResponseSchema>;
+
+/*
+ * Plugins (apps/api/src/plugins/dto.ts). Manifest-derived strings are foreign
+ * input: they are only ever rendered as text.
+ */
+
+export const PLUGIN_STATES = [
+  'discovered',
+  'invalid',
+  'pending-approval',
+  'approved',
+  'enabled',
+  'disabled',
+] as const;
+
+export const pluginRuntimeSchema = z.object({
+  status: z.enum(['stopped', 'starting', 'running', 'unhealthy', 'backoff', 'failed']),
+  restartCount: z.number().int().nonnegative(),
+  lastError: z.string().nullable(),
+  nextRetryAt: z.string().nullable(),
+});
+export type PluginRuntime = z.infer<typeof pluginRuntimeSchema>;
+
+export const pluginViewSchema = z.object({
+  id: z.string().min(1),
+  pluginId: z.string().nullable(),
+  name: z.string().nullable(),
+  version: z.string().nullable(),
+  state: z.enum(PLUGIN_STATES),
+  requestedPermissions: z.array(z.string()),
+  approvedPermissions: z.array(z.string()).nullable(),
+  errors: z.array(z.string()),
+  path: z.string(),
+  missing: z.boolean(),
+  note: z.string().nullable(),
+  discoveredAt: z.string(),
+  updatedAt: z.string(),
+  runtime: pluginRuntimeSchema,
+});
+export type PluginView = z.infer<typeof pluginViewSchema>;
+export type PluginState = PluginView['state'];
+
+export const pluginListResponseSchema = z.object({ plugins: z.array(pluginViewSchema) });
+export type PluginListResponse = z.infer<typeof pluginListResponseSchema>;

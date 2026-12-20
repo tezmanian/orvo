@@ -2,6 +2,7 @@ package action
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"time"
@@ -76,7 +77,11 @@ func (d *Dispatcher) execute(ctx context.Context, env Envelope, entry *audit.Ent
 	if err != nil {
 		return nil, err
 	}
+	// The collector exists only after authorisation, so rejected calls never
+	// carry details.
+	ctx, details := withDetails(ctx, spec.AuditKeys)
 	res, err := spec.Handler(ctx, call)
+	entry.Details = details.snapshot()
 	if err != nil {
 		var te *Error
 		if errors.As(err, &te) {
@@ -110,11 +115,7 @@ func (d *Dispatcher) authorise(env Envelope, entry *audit.Entry, stream bool) (S
 	if !role.AtLeast(spec.MinRole) {
 		return Spec{}, Call{}, newError(CodeForbidden, "insufficient role")
 	}
-	limit := MaxParamsBytes
-	if spec.MaxParamsBytes > 0 {
-		limit = spec.MaxParamsBytes
-	}
-	params, err := spec.Schema.ValidateLimit(env.Params, limit)
+	params, err := validateParams(spec, env.Params)
 	if err != nil {
 		return Spec{}, Call{}, err
 	}
@@ -124,7 +125,7 @@ func (d *Dispatcher) authorise(env Envelope, entry *audit.Entry, stream bool) (S
 		if env.ConfirmationToken == "" {
 			return Spec{}, Call{}, newError(CodeConfirmationRequired, "confirmation required")
 		}
-		if err := d.confirms.Consume(env.ConfirmationToken, env.User, env.Action, env.Target); err != nil {
+		if err := d.confirms.Consume(env.ConfirmationToken, env.User, env.Action, env.Target, params.Digest()); err != nil {
 			return Spec{}, Call{}, &Error{Code: CodeConfirmationInvalid, Message: "confirmation token invalid or expired", Reason: reasonOf(err)}
 		}
 	}
@@ -175,9 +176,25 @@ func (d *Dispatcher) issue(req ConfirmationRequest, entry *audit.Entry) (Confirm
 	if !role.AtLeast(spec.MinRole) {
 		return Confirmation{}, newError(CodeForbidden, "insufficient role")
 	}
-	token, exp, err := d.confirms.Issue(req.User, req.Action, req.Target)
+	// Check order: envelope fields, lookup, destructive, role, params. Params
+	// are never logged; only their digest is kept, in memory.
+	params, err := validateParams(spec, req.Params)
+	if err != nil {
+		return Confirmation{}, err
+	}
+	token, exp, err := d.confirms.Issue(req.User, req.Action, req.Target, params.Digest())
 	if err != nil {
 		return Confirmation{}, &Error{Code: CodeInternal, Message: "internal error", Reason: err.Error()}
 	}
 	return Confirmation{Token: token, ExpiresAt: exp.UTC()}, nil
+}
+
+// validateParams validates raw with the schema and size limit of spec. Action
+// execution and confirmation requests share it, so both see the same params.
+func validateParams(spec Spec, raw json.RawMessage) (Params, error) {
+	limit := MaxParamsBytes
+	if spec.MaxParamsBytes > 0 {
+		limit = spec.MaxParamsBytes
+	}
+	return spec.Schema.ValidateLimit(raw, limit)
 }

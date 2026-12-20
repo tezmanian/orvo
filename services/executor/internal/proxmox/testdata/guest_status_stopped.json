@@ -1,0 +1,1 @@
+{"data":{"vmid":100,"name":"web","status":"stopped","qmpstatus":"stopped","cpu":0.05,"cpus":4,"mem":2147483648,"maxmem":4294967296,"uptime":0,"pid":1234,"ha":{"managed":0},"tags":"prod","agent":1}}

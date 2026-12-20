@@ -206,6 +206,78 @@ export type DockerConfirmation = z.infer<typeof dockerConfirmationSchema>;
 /** Container actions that need a confirmation token (destructive, ADR 0009). */
 export type DestructiveContainerAction = 'stop' | 'restart';
 
+const nullableList = <T extends z.ZodType>(item: T) =>
+  z
+    .array(item)
+    .nullable()
+    .transform((v) => v ?? []);
+
+const unifiSiteListSchema = z.object({
+  sites: nullableList(z.object({ id: z.string(), name: z.string(), description: z.string() })),
+  truncated: z.boolean().optional(),
+});
+
+const unifiDeviceListSchema = z.object({
+  site: z.string(),
+  devices: nullableList(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      model: z.string(),
+      ip: z.string(),
+      mac: z.string(),
+      status: z.string(),
+      uptimeSeconds: z.number(),
+      firmware: z.string(),
+    }),
+  ),
+  truncated: z.boolean().optional(),
+});
+
+const unifiClientListSchema = z.object({
+  site: z.string(),
+  clients: nullableList(
+    z.object({
+      name: z.string(),
+      ip: z.string(),
+      mac: z.string(),
+      connection: z.enum(['wired', 'wireless']),
+      ssid: z.string().optional(),
+    }),
+  ),
+  truncated: z.boolean().optional(),
+});
+
+const unifiDeviceRestartResultSchema = z.object({
+  site: z.string(),
+  mac: z.string(),
+  action: z.string(),
+  state: z.string(),
+});
+
+export type UnifiSiteList = z.infer<typeof unifiSiteListSchema>;
+export type UnifiDeviceList = z.infer<typeof unifiDeviceListSchema>;
+export type UnifiClientList = z.infer<typeof unifiClientListSchema>;
+export type UnifiDeviceRestartResult = z.infer<typeof unifiDeviceRestartResultSchema>;
+
+const UNIFI_MAC_PATTERN = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+const UNIFI_SITE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * Lower-cases a MAC and checks the canonical form. Token request and action
+ * both go through this, so the executor hashes identical params (ADR 0009).
+ */
+function canonicalMac(mac: string): string {
+  const value = mac.toLowerCase();
+  if (!UNIFI_MAC_PATTERN.test(value)) throw new ExecutorActionError('invalid_params');
+  return value;
+}
+
+function checkedSite(site: string): string {
+  if (!UNIFI_SITE_PATTERN.test(site)) throw new ExecutorActionError('invalid_params');
+  return site;
+}
+
 /** Time to connect and receive the response headers of a stream; there is no overall timeout (the executor ends streams after 5 minutes). */
 const STREAM_CONNECT_TIMEOUT_MS = 10_000;
 /** Longest NDJSON line the client buffers (the executor splits log lines at 64 KiB). */
@@ -433,18 +505,21 @@ export class ExecutorClient implements OnModuleDestroy {
 
   /**
    * Requests a one-time confirmation token for a destructive container action.
-   * The executor binds it to user, action and target (the endpoint name, ADR 0011).
+   * The executor binds it to user, action, target (the endpoint name, ADR 0011)
+   * and the action params, so it is only valid for exactly this container.
    */
   async requestConfirmation(
     actor: ExecutorActor,
     action: DestructiveContainerAction,
     host: string,
+    id: string,
   ): Promise<DockerConfirmation> {
     const reply = await this.postJson('/confirmations', {
       user: actor.id,
       role: actor.role,
       action: `docker.container.${action}`,
       target: host,
+      params: { id },
     });
     return parseResult(dockerConfirmationSchema, reply);
   }
@@ -525,6 +600,90 @@ export class ExecutorClient implements OnModuleDestroy {
       signal,
     );
     return readLogFrames(req, res, signal);
+  }
+
+  /** `unifi.site.list`; the target is the UniFi endpoint name. */
+  async listUnifiSites(actor: ExecutorActor, endpoint: string): Promise<UnifiSiteList> {
+    const result = await this.runAction(
+      actor,
+      'unifi.site.list',
+      endpoint,
+      undefined,
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(unifiSiteListSchema, result);
+  }
+
+  /** `unifi.device.list`; `site` is always sent explicitly (the executor would default it). */
+  async listUnifiDevices(
+    actor: ExecutorActor,
+    endpoint: string,
+    site: string,
+  ): Promise<UnifiDeviceList> {
+    const result = await this.runAction(
+      actor,
+      'unifi.device.list',
+      endpoint,
+      { site: checkedSite(site) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(unifiDeviceListSchema, result);
+  }
+
+  async listUnifiClients(
+    actor: ExecutorActor,
+    endpoint: string,
+    site: string,
+  ): Promise<UnifiClientList> {
+    const result = await this.runAction(
+      actor,
+      'unifi.client.list',
+      endpoint,
+      { site: checkedSite(site) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(unifiClientListSchema, result);
+  }
+
+  /**
+   * Requests a one-time confirmation token for `unifi.device.restart`. The
+   * params are exactly those of the action, so the executor's params digest
+   * matches.
+   */
+  async requestUnifiRestartConfirmation(
+    actor: ExecutorActor,
+    endpoint: string,
+    site: string,
+    mac: string,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: 'unifi.device.restart',
+      target: endpoint,
+      params: { site: checkedSite(site), mac: canonicalMac(mac) },
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async restartUnifiDevice(
+    actor: ExecutorActor,
+    endpoint: string,
+    site: string,
+    mac: string,
+    confirmationToken: string,
+  ): Promise<UnifiDeviceRestartResult> {
+    const result = await this.runAction(
+      actor,
+      'unifi.device.restart',
+      endpoint,
+      { site: checkedSite(site), mac: canonicalMac(mac) },
+      confirmationToken,
+    );
+    return parseResult(unifiDeviceRestartResultSchema, result);
   }
 
   /** Lists entry metadata (never secrets). */

@@ -74,7 +74,14 @@ describe('allowed calls', () => {
     const { invokeId } = s.broker.begin(context({ destructive: true, confirmed: true }));
     const stopped = await handle(call(invokeId, 'docker.container.stop', { id: 'c1' }));
     await handle(call(invokeId, 'docker.container.restart', { id: 'c1' }));
-    expect(s.executor.requestConfirmation).toHaveBeenNthCalledWith(1, actor, 'stop', 'local');
+    expect(s.executor.requestConfirmation).toHaveBeenNthCalledWith(1, actor, 'stop', 'local', 'c1');
+    expect(s.executor.requestConfirmation).toHaveBeenNthCalledWith(
+      2,
+      actor,
+      'restart',
+      'local',
+      'c1',
+    );
     expect(s.executor.stopContainer).toHaveBeenCalledWith(actor, 'local', 'c1', 'tok-secret');
     expect(s.executor.restartContainer).toHaveBeenCalledWith(actor, 'local', 'c1', 'tok-secret');
     expect(JSON.stringify(stopped)).not.toContain('tok-secret');

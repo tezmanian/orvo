@@ -102,7 +102,7 @@ describe('access', () => {
       body: { action: 'restart' },
     });
     expect([conf.status, conf.body]).toEqual([201, confirmation]);
-    expect(executor.requestConfirmation).toHaveBeenCalledWith(actor, 'restart', 'local');
+    expect(executor.requestConfirmation).toHaveBeenCalledWith(actor, 'restart', 'local', 'aaa111');
 
     const started = await h.send('POST', `${base}/start`, { as: operator });
     expect([started.status, started.body]).toEqual([200, result]);

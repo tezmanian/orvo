@@ -193,9 +193,13 @@ func TestDecodeEnvelope(t *testing.T) {
 	}
 }
 
-func issue(t *testing.T, f *fixture, role, act string) string {
+func issue(t *testing.T, f *fixture, role, act, params string) string {
 	t.Helper()
-	body := `{"user":"u1","role":"` + role + `","action":"` + act + `","target":"t1"}`
+	body := `{"user":"u1","role":"` + role + `","action":"` + act + `","target":"t1"`
+	if params != "" {
+		body += `,"params":` + params
+	}
+	body += `}`
 	c, err := f.d.HandleConfirmation(context.Background(), strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +213,7 @@ func TestDestructiveNeedsToken(t *testing.T) {
 	_, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, ""))
 	wantCode(t, err, CodeConfirmationRequired)
 
-	tok := issue(t, f, "admin", "test.thing.delete")
+	tok := issue(t, f, "admin", "test.thing.delete", `{"name":"abc"}`)
 	if _, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, tok)); err != nil {
 		t.Fatalf("with token: %v", err)
 	}
@@ -225,7 +229,7 @@ func TestConfirmationInvalidCases(t *testing.T) {
 	p := `{"name":"abc"}`
 	t.Run("expired", func(t *testing.T) {
 		f := newFixture(t)
-		tok := issue(t, f, "admin", "test.thing.delete")
+		tok := issue(t, f, "admin", "test.thing.delete", `{"name":"abc"}`)
 		*f.clock = f.clock.Add(61 * time.Second)
 		_, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, tok))
 		wantCode(t, err, CodeConfirmationInvalid)
@@ -237,7 +241,7 @@ func TestConfirmationInvalidCases(t *testing.T) {
 	})
 	t.Run("mismatch", func(t *testing.T) {
 		f := newFixture(t)
-		tok := issue(t, f, "admin", "test.thing.delete")
+		tok := issue(t, f, "admin", "test.thing.delete", `{"name":"abc"}`)
 		e := env("admin", "test.thing.delete", p, tok)
 		e.Target = "other"
 		_, err := f.d.Execute(context.Background(), e)
@@ -251,7 +255,7 @@ func TestConfirmationInvalidCases(t *testing.T) {
 	})
 	t.Run("other action", func(t *testing.T) {
 		f := newFixture(t)
-		tok := issue(t, f, "operator", "test.thing.stop")
+		tok := issue(t, f, "operator", "test.thing.stop", "")
 		_, err := f.d.Execute(context.Background(), env("admin", "test.thing.delete", p, tok))
 		wantCode(t, err, CodeConfirmationInvalid)
 	})
@@ -269,7 +273,7 @@ func TestConfirmationInvalidCases(t *testing.T) {
 
 func TestTokenNotConsumedOnRoleOrParamFailure(t *testing.T) {
 	f := newFixture(t)
-	tok := issue(t, f, "admin", "test.thing.delete")
+	tok := issue(t, f, "admin", "test.thing.delete", `{"name":"abc"}`)
 	_, err := f.d.Execute(context.Background(), env("operator", "test.thing.delete", `{"name":"abc"}`, tok))
 	wantCode(t, err, CodeForbidden)
 	_, err = f.d.Execute(context.Background(), env("admin", "test.thing.delete", `{}`, tok))
@@ -299,7 +303,9 @@ func TestHandleConfirmationRules(t *testing.T) {
 	if f.store.Len() != 0 {
 		t.Fatal("no token should have been issued")
 	}
-	if err := post(`{"user":"u","role":"admin","action":"test.thing.delete","target":"t"}`); err != nil {
+	wantCode(t, post(`{"user":"u","role":"admin","action":"test.thing.delete","target":"t"}`), CodeInvalidParams)
+	wantCode(t, post(`{"user":"u","role":"admin","action":"test.thing.delete","target":"t","params":{"name":"ABC"}}`), CodeInvalidParams)
+	if err := post(`{"user":"u","role":"admin","action":"test.thing.delete","target":"t","params":{"name":"abc"}}`); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -321,7 +327,7 @@ func TestHandlerErrorsAreGeneric(t *testing.T) {
 
 func TestActionLogHasNoParamsOrTokens(t *testing.T) {
 	f := newFixture(t)
-	tok := issue(t, f, "admin", "test.thing.delete")
+	tok := issue(t, f, "admin", "test.thing.delete", `{"name":"abc"}`)
 	_, _ = f.d.Execute(context.Background(), env("admin", "test.thing.delete", `{"name":"abc","password":"hunter2"}`, tok))
 	_, _ = f.d.Execute(context.Background(), env("admin", "test.thing.delete", `{"name":"abc","secretval":"hunter2"}`, tok))
 	out := f.logs.String()
@@ -549,7 +555,7 @@ func TestOpenStreamRunsSameChecks(t *testing.T) {
 	}
 
 	// A valid token is consumed on open and cannot be reused.
-	tok, _, err := f.store.Issue("u1", "test.stream.wipe", "t1")
+	tok, _, err := f.store.Issue("u1", "test.stream.wipe", "t1", Params{"name": "a"}.Digest())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -616,4 +622,104 @@ func TestStreamHandlerErrorIsGenericAndAudited(t *testing.T) {
 	if !strings.Contains(f.logs.String(), `"event":"stream_end"`) || !strings.Contains(f.logs.String(), `"outcome":"error"`) {
 		t.Fatalf("log = %s", f.logs.String())
 	}
+}
+
+func TestTokenBoundToParams(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	run := func(p, tok string) error {
+		_, err := f.d.Execute(ctx, env("admin", "test.thing.delete", p, tok))
+		return err
+	}
+	// Other params: rejected, and the token is burnt.
+	tok := issue(t, f, "admin", "test.thing.delete", `{"name":"abc"}`)
+	wantCode(t, run(`{"name":"abd"}`, tok), CodeConfirmationInvalid)
+	wantCode(t, run(`{"name":"abc"}`, tok), CodeConfirmationInvalid)
+	// Missing optional params differ from present ones.
+	tok = issue(t, f, "admin", "test.thing.delete", `{"name":"abc","count":2}`)
+	wantCode(t, run(`{"name":"abc"}`, tok), CodeConfirmationInvalid)
+	if f.calls != 0 {
+		t.Fatal("handler ran")
+	}
+	// Key order and whitespace do not matter.
+	tok = issue(t, f, "admin", "test.thing.delete", `{"name":"abc","count":2}`)
+	if err := run(`{ "count": 2, "name": "abc" }`, tok); err != nil {
+		t.Fatalf("reordered params: %v", err)
+	}
+	if err := run(`{"count":2,"name":"abc"}`, tok); CodeOf(err) != CodeConfirmationInvalid {
+		t.Fatalf("reuse = %v", err)
+	}
+	// An action without params works with and without an empty object.
+	tok = issue(t, f, "operator", "test.thing.stop", "")
+	if _, err := f.d.Execute(ctx, env("operator", "test.thing.stop", `{}`, tok)); err != nil {
+		t.Fatalf("no params: %v", err)
+	}
+}
+
+func TestAuditDetails(t *testing.T) {
+	f := newFixture(t)
+	handler := func(ctx context.Context, c Call) (any, error) {
+		AddAuditDetail(ctx, "site", "default")
+		AddAuditDetail(ctx, "site", "second-wins-not")
+		AddAuditDetail(ctx, "mac", "aa:bb:cc:00:00:01")
+		AddAuditDetail(ctx, "password", "hunter2")
+		AddAuditDetail(ctx, "extra", strings.Repeat("x", 65))
+		AddAuditDetail(ctx, "mac2", "line\nbreak")
+		return map[string]string{"done": c.Target}, nil
+	}
+	if err := f.reg.Register(Spec{Name: "test.dev.restart", MinRole: RoleOperator, Destructive: true, AuditKeys: []string{"site", "mac", "long", "ctrl"}, Handler: func(ctx context.Context, c Call) (any, error) {
+		AddAuditDetail(ctx, "long", strings.Repeat("x", 65))
+		AddAuditDetail(ctx, "ctrl", "a\nb")
+		return handler(ctx, c)
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reg.Register(Spec{Name: "test.dev.status", MinRole: RoleViewer, Handler: handler}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.reg.Register(Spec{Name: "test.dev.badkey", MinRole: RoleViewer, AuditKeys: []string{"Bad Key"}, Handler: handler}); err == nil {
+		t.Fatal("invalid audit key accepted")
+	}
+
+	// Rejected calls carry no details.
+	_, _ = f.d.Execute(context.Background(), env("viewer", "test.dev.restart", "", ""))
+	_, _ = f.d.Execute(context.Background(), env("operator", "test.dev.restart", "", ""))
+	_, _ = f.d.Execute(context.Background(), env("operator", "test.dev.restart", "", "bogus"))
+	if strings.Contains(f.logs.String(), "details") {
+		t.Fatalf("rejected call logged details:\n%s", f.logs)
+	}
+
+	body := `{"user":"u1","role":"operator","action":"test.dev.restart","target":"t1"}`
+	c, err := f.d.HandleConfirmation(context.Background(), strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.logs.Reset()
+	if _, err := f.d.Execute(context.Background(), env("operator", "test.dev.restart", "", c.Token)); err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(f.logs.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	det, _ := m["details"].(map[string]any)
+	if len(det) != 2 || det["site"] != "default" || det["mac"] != "aa:bb:cc:00:00:01" {
+		t.Errorf("details = %v", m["details"])
+	}
+	if strings.Contains(f.logs.String(), "hunter2") {
+		t.Error("undeclared key was logged")
+	}
+
+	// An action without declared keys never logs details.
+	f.logs.Reset()
+	if _, err := f.d.Execute(context.Background(), env("viewer", "test.dev.status", "", "")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.logs.String(), "details") {
+		t.Errorf("action without AuditKeys logged details:\n%s", f.logs)
+	}
+}
+
+func TestAddAuditDetailWithoutCollectorIsNoop(t *testing.T) {
+	AddAuditDetail(context.Background(), "site", "x")
 }

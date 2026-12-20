@@ -1,0 +1,1 @@
+{"data":{"status":"stopped","exitstatus":"start failed: command '/usr/bin/kvm -id 100' failed: exit code 1","type":"qmstart","node":"pve1","pid":2345,"user":"orvo@pve!power","upid":"UPID:pve1:000A1B2C:0123ABCD:67A1B2C3:qmstart:100:orvo@pve!power:","starttime":1738800000}}

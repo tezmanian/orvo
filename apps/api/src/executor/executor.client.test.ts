@@ -267,6 +267,11 @@ describe('ExecutorClient', () => {
             'startContainer',
             'stopContainer',
             'restartContainer',
+            'listUnifiSites',
+            'listUnifiDevices',
+            'listUnifiClients',
+            'requestUnifiRestartConfirmation',
+            'restartUnifiDevice',
           ].includes(m),
       ),
     ).toEqual([]);
@@ -734,12 +739,12 @@ describe('ExecutorClient docker actions', () => {
     ]);
   });
 
-  it('requests a confirmation for the action and the host', async () => {
+  it('requests a confirmation bound to the action, host and container', async () => {
     const { client, seen } = await start(() => ({
       status: 200,
       body: { token: TOKEN, expiresAt: '2026-01-01T00:01:00Z' },
     }));
-    await expect(client.requestConfirmation(actor, 'stop', 'local')).resolves.toEqual({
+    await expect(client.requestConfirmation(actor, 'stop', 'local', 'aaa111')).resolves.toEqual({
       token: TOKEN,
       expiresAt: '2026-01-01T00:01:00Z',
     });
@@ -751,6 +756,7 @@ describe('ExecutorClient docker actions', () => {
           role: 'operator',
           action: 'docker.container.stop',
           target: 'local',
+          params: { id: 'aaa111' },
         },
       },
     ]);
@@ -1009,5 +1015,221 @@ describe('ExecutorClient container log stream', () => {
       client.streamContainerLogs(actor, 'local', options, controller.signal),
     ).rejects.toBeInstanceOf(ExecutorActionError);
     expect(seen).toHaveLength(0);
+  });
+});
+
+describe('ExecutorClient unifi actions', () => {
+  const actor = { id: 'user-3', role: 'operator' };
+  const TOKEN = 'TOKEN-unifi-55bb';
+
+  interface Seen {
+    path: string;
+    body: Record<string, unknown>;
+  }
+
+  async function start(
+    reply: (seen: Seen) => { status: number; body: unknown } | { raw: string },
+  ): Promise<{ client: ExecutorClient; seen: Seen[] }> {
+    const material = pki();
+    const seen: Seen[] = [];
+    const server: Server = createServer(
+      {
+        key: material.server.keyPem,
+        cert: material.server.certPem,
+        ca: material.ca.certPem,
+        requestCert: true,
+        rejectUnauthorized: true,
+        minVersion: 'TLSv1.3',
+      },
+      (req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const entry = {
+            path: `${req.method} ${req.url}`,
+            body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+          };
+          seen.push(entry);
+          const out = reply(entry);
+          res.setHeader('Content-Type', 'application/json');
+          if ('raw' in out) {
+            res.end(out.raw);
+          } else {
+            res.statusCode = out.status;
+            res.end(JSON.stringify(out.body));
+          }
+        });
+      },
+    );
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    cleanup.push(() => {
+      server.closeAllConnections();
+      server.close();
+    });
+    const config = {
+      ...writeFiles({
+        cert: material.client.certPem,
+        key: material.client.keyPem,
+        ca: material.ca.certPem,
+      }),
+      executorUrl: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    };
+    const client = new ExecutorClient(config);
+    cleanup.push(() => client.onModuleDestroy());
+    return { client, seen };
+  }
+
+  const device = {
+    id: 'd1',
+    name: 'AP',
+    model: 'U6',
+    ip: '10.0.0.2',
+    mac: 'aa:bb:cc:dd:ee:01',
+    status: 'connected',
+    uptimeSeconds: 12,
+    firmware: '6.0',
+  };
+
+  it('lists sites, devices and clients with explicit site and no token', async () => {
+    const { client, seen } = await start(({ body }) => {
+      const result =
+        body.action === 'unifi.site.list'
+          ? { sites: [{ id: 's1', name: 'default', description: 'Home' }] }
+          : body.action === 'unifi.device.list'
+            ? { site: 'default', devices: [device], truncated: true }
+            : {
+                site: 'default',
+                clients: [
+                  { name: 'pc', ip: '10.0.0.9', mac: 'aa:bb:cc:dd:ee:09', connection: 'wired' },
+                ],
+              };
+      return { status: 200, body: { result } };
+    });
+    expect((await client.listUnifiSites(actor, 'home')).sites).toHaveLength(1);
+    expect(await client.listUnifiDevices(actor, 'home', 'default')).toEqual({
+      site: 'default',
+      devices: [device],
+      truncated: true,
+    });
+    expect((await client.listUnifiClients(actor, 'home', 'default')).clients[0]?.connection).toBe(
+      'wired',
+    );
+    expect(seen.map((s) => s.body)).toEqual([
+      { user: 'user-3', role: 'operator', action: 'unifi.site.list', target: 'home' },
+      {
+        user: 'user-3',
+        role: 'operator',
+        action: 'unifi.device.list',
+        target: 'home',
+        params: { site: 'default' },
+      },
+      {
+        user: 'user-3',
+        role: 'operator',
+        action: 'unifi.client.list',
+        target: 'home',
+        params: { site: 'default' },
+      },
+    ]);
+  });
+
+  it('treats null lists as empty and rejects invalid or oversized answers', async () => {
+    let mode = 0;
+    const { client } = await start(() => {
+      mode++;
+      if (mode === 1) return { status: 200, body: { result: { site: 'default', devices: null } } };
+      if (mode === 2) {
+        return {
+          status: 200,
+          body: { result: { site: 'default', clients: [{ name: 'x', connection: 'carrier' }] } },
+        };
+      }
+      return { raw: JSON.stringify({ result: { sites: [], pad: 'x'.repeat(3 * 1024 * 1024) } }) };
+    });
+    expect((await client.listUnifiDevices(actor, 'home', 'default')).devices).toEqual([]);
+    await expect(client.listUnifiClients(actor, 'home', 'default')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+    await expect(client.listUnifiSites(actor, 'home')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+  });
+
+  it('requests the token and restarts with identical, lower-cased params', async () => {
+    const { client, seen } = await start(({ path }) =>
+      path === 'POST /confirmations'
+        ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+        : {
+            status: 200,
+            body: {
+              result: {
+                site: 'default',
+                mac: 'aa:bb:cc:dd:ee:01',
+                action: 'restart',
+                state: 'restarting',
+              },
+            },
+          },
+    );
+    const { token } = await client.requestUnifiRestartConfirmation(
+      actor,
+      'home',
+      'default',
+      'AA:BB:CC:DD:EE:01',
+    );
+    const result = await client.restartUnifiDevice(
+      actor,
+      'home',
+      'default',
+      'AA:BB:CC:DD:EE:01',
+      token,
+    );
+    expect(result).toEqual({
+      site: 'default',
+      mac: 'aa:bb:cc:dd:ee:01',
+      action: 'restart',
+      state: 'restarting',
+    });
+    expect(seen[0]).toMatchObject({
+      path: 'POST /confirmations',
+      body: {
+        action: 'unifi.device.restart',
+        target: 'home',
+        params: { site: 'default', mac: 'aa:bb:cc:dd:ee:01' },
+      },
+    });
+    expect(seen[1]?.body).toMatchObject({
+      action: 'unifi.device.restart',
+      target: 'home',
+      params: seen[0]?.body.params,
+      confirmationToken: TOKEN,
+    });
+  });
+
+  it('rejects invalid site or mac before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: {} }));
+    await expect(client.listUnifiDevices(actor, 'home', '../x')).rejects.toMatchObject({
+      code: 'invalid_params',
+    });
+    await expect(
+      client.requestUnifiRestartConfirmation(actor, 'home', 'default', 'nope'),
+    ).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(
+      client.restartUnifiDevice(actor, 'home', 'default', 'nope', TOKEN),
+    ).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(seen).toHaveLength(0);
+  });
+
+  it('maps executor error codes to fixed errors without the token', async () => {
+    const { client } = await start(() => ({
+      status: 409,
+      body: { error: { code: 'confirmation_invalid', message: `bad ${TOKEN}` } },
+    }));
+    const error = await client
+      .restartUnifiDevice(actor, 'home', 'default', 'aa:bb:cc:dd:ee:01', TOKEN)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    expect(error).toMatchObject({ code: 'confirmation_invalid', status: 409 });
+    expect(String((error as Error).message)).not.toContain(TOKEN);
   });
 });

@@ -1,4 +1,5 @@
 import { Button } from '@/components/ui/button';
+import { Table } from '@/components/ui/table';
 import type { AgentSummary } from '@/lib/api/schemas';
 import { formatTimestamp } from '@/lib/agents/logic';
 
@@ -14,51 +15,36 @@ export function AgentsTable({
   }
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-left text-sm">
-        <thead className="text-muted-foreground">
+      <Table>
+        <thead>
           <tr>
-            <th scope="col" className="py-2 pr-4 font-medium">
-              Name
-            </th>
-            <th scope="col" className="py-2 pr-4 font-medium">
-              Status
-            </th>
-            <th scope="col" className="py-2 pr-4 font-medium">
-              Enrolled
-            </th>
-            <th scope="col" className="py-2 pr-4 font-medium">
-              Revoked
-            </th>
-            <th scope="col" className="py-2 font-medium">
+            <th scope="col">Name</th>
+            <th scope="col">Status</th>
+            <th scope="col">Enrolled</th>
+            <th scope="col">Revoked</th>
+            <th scope="col">
               <span className="sr-only">Actions</span>
             </th>
           </tr>
         </thead>
         <tbody>
           {agents.map((agent) => (
-            <tr key={agent.id} className="border-t">
-              <td className="py-2 pr-4">{agent.name}</td>
-              <td className="py-2 pr-4">{agent.status}</td>
-              <td className="py-2 pr-4">{formatTimestamp(agent.enrolledAt)}</td>
-              <td className="py-2 pr-4">
-                {agent.revokedAt ? formatTimestamp(agent.revokedAt) : '-'}
-              </td>
-              <td className="py-2">
+            <tr key={agent.id}>
+              <td>{agent.name}</td>
+              <td>{agent.status}</td>
+              <td>{formatTimestamp(agent.enrolledAt)}</td>
+              <td>{agent.revokedAt ? formatTimestamp(agent.revokedAt) : '-'}</td>
+              <td>
                 {agent.status === 'active' ? (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="destructive"
-                    onClick={() => onRevoke(agent)}
-                  >
-                    Revoke
+                  <Button type="button" size="sm" variant="danger" onClick={() => onRevoke(agent)}>
+                    Revoke…
                   </Button>
                 ) : null}
               </td>
             </tr>
           ))}
         </tbody>
-      </table>
+      </Table>
     </div>
   );
 }

@@ -22,6 +22,8 @@ This file describes _what_ Orvo does. _How_ it is built is in
 
 1. **One place for daily operations**: see the state of all systems, start/stop
    things, read logs, open a console.
+   The overview page shows one summary card per enabled plugin, plus "Needs
+   attention" and "Recent actions".
 2. **Everything is a plugin**: Docker, Proxmox, Kubernetes, Tailscale,
    WireGuard, UniFi, ... are plugins. The core knows no vendor.
 3. **Plugins work together** through capabilities (see
@@ -48,7 +50,7 @@ This file describes _what_ Orvo does. _How_ it is built is in
 | Docker     | Hosts, containers (read-only first), start/stop/restart, logs, compose     |
 | Proxmox VE | Nodes, VMs, LXC, power actions, (later) create from template, snapshots    |
 | Tailscale  | Devices, auth keys, "join tailnet" action for LXC and Docker workloads     |
-| UniFi      | Sites, devices, clients, device restart                                    |
+| UniFi      | Sites, devices, clients, device restart (reads and restart in executor)    |
 | Kubernetes | Clusters (existing kubeconfig), namespaces, workloads, logs, scale/restart |
 | WireGuard  | Interfaces and peers on hosts with the Orvo host agent                     |
 
@@ -87,6 +89,18 @@ These rules apply to every feature and every plugin:
   (list of metadata, add, replace secret, delete behind a confirmation dialog);
   secret fields are never pre-filled, stored or logged and are cleared after
   submit.
+- **Proxmox read access.** The executor reads Proxmox VE with an API token from
+  the vault (least-privilege role, `docs/proxmox-token-privileges.md`) over TLS
+  with a CA or a pinned SHA-256 fingerprint, never unverified. Four read-only
+  actions (`viewer`): `proxmox.cluster.status`, `proxmox.node.list`,
+  `proxmox.guest.list` (VMs and LXC merged) and `proxmox.guest.status`
+  (ARCHITECTURE.md, "Proxmox integration").
+- **Proxmox power actions.** `proxmox.guest.start` (`operator`) and
+  `proxmox.guest.shutdown`, `.reboot`, `.stop` (`operator`, destructive,
+  parameter-bound confirmation) for VMs and LXC. The executor waits for the
+  Proxmox task (bounded), is idempotent for start/stop and audits every call.
+  They need the extra `VM.PowerMgmt` privilege, so the read-only token stays the
+  default (`docs/proxmox-token-privileges.md`).
 - **Docker through the API.** `/api/docker/hosts` lists the executor's Docker
   endpoints; containers can be listed and inspected (`viewer`) and started,
   stopped and restarted (`operator`). Stop and restart need a one-time
@@ -94,7 +108,7 @@ These rules apply to every feature and every plugin:
   mutating calls are audited without the token (ARCHITECTURE.md, "Docker REST
   API"). Container logs can be followed live as Server-Sent Events (`viewer`;
   ARCHITECTURE.md, "Container log stream (SSE)").
-  The web UI offers this under `/docker`: a host selector, a container table
+  The web UI offers this under Workloads (`/docker`): a host selector, a container table
   (name, image, status, uptime, ports) with search and status filter, a detail
   drawer (state, mounts, networks, labels) and live logs. Start, stop and
   restart buttons are shown to `operator`/`admin` only (the API enforces the
@@ -104,7 +118,7 @@ These rules apply to every feature and every plugin:
   the API nor in the executor.
 - **Destructive actions need confirmation** (UI dialog). The executor re-checks
   role and a short-lived (60 s), single-use confirmation token bound to user,
-  action and target (ARCHITECTURE.md, "Action registry").
+  action, target and action params (ARCHITECTURE.md, "Action registry").
 - **Everything that changes state is audited** (who, what, target, result),
   including denials and issued confirmation tokens; the executor keeps its own
   action log without parameter values or secrets. Entries never contain
@@ -174,6 +188,14 @@ These rules apply to every feature and every plugin:
   Admins create enrolment tokens, see enrolled agents and revoke them under
   Settings > Agents (admins only, revoking needs a confirmation).
   Lives in `services/agent`; installation: [docs/host-agent.md](docs/host-agent.md).
+- **Plugin management**: admins review requested permissions and approve, enable and
+  disable plugins under Settings > Plugins (approval needs a confirmation dialog
+  that lists the permissions). Plugins do not add sidebar entries.
+- **Web navigation**: a fixed sidebar by resource type (Overview, Workloads,
+  Hosts, Network; Activity and Settings at the bottom) plus a "Search or jump"
+  button (Ctrl/Cmd+K, palette to follow). The source (e.g. Docker host) is a
+  filter on the page, not a menu entry. Credentials, Agents and Plugins are
+  linked from Settings.
 - **Resource**: something a plugin manages, e.g. `docker.container`,
   `proxmox.lxc`.
 - **Capability**: something a plugin can do with a resource, e.g.

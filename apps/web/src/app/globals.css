@@ -1,49 +1,71 @@
 @import 'tailwindcss';
 
-/* shadcn/ui theme (neutral). Dark is the default; see <html class="dark"> in layout.tsx. */
+/*
+ * Orvo design tokens. Dark is the only theme (see <html class="dark"> in layout.tsx).
+ * Colour values are plain hex so src/lib/contrast.test.ts can parse and verify them.
+ * This file (and the logo) is the only place where raw colours are allowed.
+ * No gradients; the only shadow is the dialog backdrop.
+ */
 @custom-variant dark (&:is(.dark *));
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.45 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
-  --sidebar: oklch(0.985 0 0);
-}
+  --ground: #0b0f14;
+  --surface: #131a22;
+  --sidebar-bg: #0e141b;
+  --line: #2a3644;
+  --input-border: #6b7c90;
+  --text: #e8edf3;
+  --text-muted: #a3b0bf;
+  --text-faint: #8c9aab;
+  --signal: #3ddc97;
+  --signal-ink: #06231a;
+  --warning: #f5b942;
+  --danger: #ff7a7a;
+  --danger-ink: #2b0707;
+  --stopped: #9aa7b8;
+  --backdrop: rgb(0 0 0 / 70%);
 
-.dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 18%);
-  --ring: oklch(0.708 0 0);
-  --sidebar: oklch(0.175 0 0);
+  --radius-control: 10px;
+  --radius-panel: 16px;
+  --control-height: 44px;
+
+  /* shadcn aliases, kept so existing pages keep working */
+  --background: var(--ground);
+  --foreground: var(--text);
+  --card: var(--surface);
+  --card-foreground: var(--text);
+  --primary: var(--signal);
+  --primary-foreground: var(--signal-ink);
+  --secondary: var(--surface);
+  --secondary-foreground: var(--text);
+  --muted: var(--surface);
+  --muted-foreground: var(--text-muted);
+  --accent: var(--line);
+  --accent-foreground: var(--text);
+  --destructive: var(--danger);
+  --destructive-foreground: var(--danger-ink);
+  --border: var(--line);
+  --input: var(--input-border);
+  --ring: var(--signal);
+  --sidebar: var(--sidebar-bg);
 }
 
 @theme inline {
+  --color-ground: var(--ground);
+  --color-surface: var(--surface);
+  --color-line: var(--line);
+  --color-input-border: var(--input-border);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-text-faint: var(--text-faint);
+  --color-signal: var(--signal);
+  --color-signal-ink: var(--signal-ink);
+  --color-warning: var(--warning);
+  --color-danger: var(--danger);
+  --color-danger-ink: var(--danger-ink);
+  --color-stopped: var(--stopped);
+  --color-backdrop: var(--backdrop);
+
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -57,10 +79,19 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-sidebar: var(--sidebar);
+
+  --radius-control: var(--radius-control);
+  --radius-panel: var(--radius-panel);
+  --spacing-control: var(--control-height);
+
+  --font-display: var(--font-display), ui-sans-serif, system-ui, sans-serif;
+  --font-sans: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, monospace;
 }
 
 @layer base {
@@ -73,5 +104,44 @@
   body {
     background-color: var(--background);
     color: var(--foreground);
+    font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
+  }
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-display), ui-sans-serif, system-ui, sans-serif;
+  }
+}
+
+/* Table style: header row, row lines, 44 px rows, no shadow. */
+@layer components {
+  .orvo-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.875rem;
+  }
+  .orvo-table th {
+    height: var(--control-height);
+    padding: 0 1rem;
+    text-align: left;
+    font-weight: 500;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--line);
+  }
+  .orvo-table td {
+    height: var(--control-height);
+    padding: 0 1rem;
+    border-bottom: 1px solid var(--line);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
