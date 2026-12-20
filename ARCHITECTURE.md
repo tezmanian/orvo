@@ -1197,9 +1197,14 @@ resourceId, input }` -> `{ data? }` (result at most 32 KiB). `invokeId` is the
 - **`core.executor.invoke`** (plugin -> core, `ExecutorBroker`): `{ invokeId,
 action, host, args }` with `action` from the fixed list
   `docker.container.{list,inspect,start,stop,restart}` and
-  `unifi.{site.list,device.list,client.list,device.restart}`; strict schema.
+  `unifi.{site.list,device.list,client.list,device.restart}` and
+  `proxmox.{cluster.status,node.list,guest.list,guest.status,guest.start,guest.shutdown,guest.reboot,guest.stop}`;
+  strict schema.
   `args` is checked per action family: Docker actions take `id`/`all` only,
-  UniFi actions `site`/`mac` only (the other family's fields are rejected).
+  UniFi actions `site`/`mac` only, Proxmox actions `node`/`type`/`vmid` only
+  (the other families' fields are rejected). `node` matches the executor's node
+  pattern, `type` is `qemu` or `lxc` (`all` only as filter of
+  `proxmox.guest.list`), `vmid` an integer 100..999999999.
   `mac` is six hex pairs separated by `:`; it is lower-cased once at parsing, so
   confirmation token request and action carry identical params. The core
   accepts it only while the user invoke named by `invokeId` of the same plugin is in
@@ -1226,11 +1231,30 @@ action, host, args }` with `action` from the fixed list
   never part of the plugin reply, an error text, a log line or an audit entry.
   Docker actions on a `unifi.device` resource and the reverse are
   `out_of_scope`.
+  A resource of kind `proxmox.guest` has the id
+  `<cluster>:<node>:<type>:<vmid>` (cluster and node contain no `:`, `type` is
+  `qemu` or `lxc`); `host` is the executor's cluster name. Scope: `host` must be
+  the cluster of the resource. `proxmox.cluster.status` and
+  `proxmox.node.list` take no args; `proxmox.guest.list` takes optional
+  `type`/`node` (no `vmid`) and only lists within the cluster;
+  `proxmox.guest.status` and the four power actions need `node`, `type` and
+  `vmid` equal to the resource's own (missing fields are `invalid_args`, other
+  values `out_of_scope`). `shutdown`, `reboot` and `stop` only if the invoked
+  action is `destructive` and the user sent `confirm: true`; `start` is
+  `operator` and not destructive. The core requests the token itself
+  (`requestProxmoxPowerConfirmation`, bound to cluster, node, type and vmid with
+  `vmid` as a number in both calls) and passes it only to the executor; it is
+  never part of the plugin reply, an error text, a log line or an audit entry.
+  Timeouts of a power action: the executor polls the Proxmox task for at most
+  20 s and ends the call after 25 s; the client timeout is 27 s
+  (`PROXMOX_POWER_TIMEOUT_MS`); the invoke deadline is 30 s. A timeout is
+  `upstream_timeout` and the call is not repeated. Docker and UniFi actions on a
+  `proxmox.guest` resource and the reverse are `out_of_scope`.
 - **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
   target = plugin id, details: action id, resource kind/id, result or rejection
   reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`
   for every broker write and every broker refusal (executor action, host,
-  container id or site/mac, reason). The invoke route uses `@SkipAudit` because the
+  container id or site/mac, for Proxmox cluster, node, type and vmid, reason). The invoke route uses `@SkipAudit` because the
   service writes these entries itself. Input values are never audited. A failed audit write is
   logged and does not fail the call (fail open, ADR 0012).
 

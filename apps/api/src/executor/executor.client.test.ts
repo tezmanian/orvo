@@ -8,7 +8,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../config/config.js';
-import { ExecutorActionError, ExecutorClient, ExecutorClientError } from './executor.client.js';
+import {
+  ExecutorActionError,
+  ExecutorClient,
+  ExecutorClientError,
+  PROXMOX_POWER_TIMEOUT_MS,
+} from './executor.client.js';
 
 // --- minimal DER encoder to create throw-away test certificates -------------
 // Node has no certificate generation API and the API must not gain a
@@ -272,6 +277,16 @@ describe('ExecutorClient', () => {
             'listUnifiClients',
             'requestUnifiRestartConfirmation',
             'restartUnifiDevice',
+            'getProxmoxClusterStatus',
+            'listProxmoxNodes',
+            'listProxmoxGuests',
+            'getProxmoxGuestStatus',
+            'requestProxmoxPowerConfirmation',
+            'startProxmoxGuest',
+            'shutdownProxmoxGuest',
+            'rebootProxmoxGuest',
+            'stopProxmoxGuest',
+            'proxmoxPower',
           ].includes(m),
       ),
     ).toEqual([]);
@@ -1018,66 +1033,67 @@ describe('ExecutorClient container log stream', () => {
   });
 });
 
+interface Seen {
+  path: string;
+  body: Record<string, unknown>;
+}
+
+async function start(
+  reply: (seen: Seen) => { status: number; body: unknown } | { raw: string } | { hang: true },
+): Promise<{ client: ExecutorClient; seen: Seen[] }> {
+  const material = pki();
+  const seen: Seen[] = [];
+  const server: Server = createServer(
+    {
+      key: material.server.keyPem,
+      cert: material.server.certPem,
+      ca: material.ca.certPem,
+      requestCert: true,
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.3',
+    },
+    (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const entry = {
+          path: `${req.method} ${req.url}`,
+          body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+        };
+        seen.push(entry);
+        const out = reply(entry);
+        res.setHeader('Content-Type', 'application/json');
+        if ('hang' in out) return; // never answers
+        if ('raw' in out) {
+          res.end(out.raw);
+        } else {
+          res.statusCode = out.status;
+          res.end(JSON.stringify(out.body));
+        }
+      });
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  cleanup.push(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const config = {
+    ...writeFiles({
+      cert: material.client.certPem,
+      key: material.client.keyPem,
+      ca: material.ca.certPem,
+    }),
+    executorUrl: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+  };
+  const client = new ExecutorClient(config);
+  cleanup.push(() => client.onModuleDestroy());
+  return { client, seen };
+}
+
 describe('ExecutorClient unifi actions', () => {
   const actor = { id: 'user-3', role: 'operator' };
   const TOKEN = 'TOKEN-unifi-55bb';
-
-  interface Seen {
-    path: string;
-    body: Record<string, unknown>;
-  }
-
-  async function start(
-    reply: (seen: Seen) => { status: number; body: unknown } | { raw: string },
-  ): Promise<{ client: ExecutorClient; seen: Seen[] }> {
-    const material = pki();
-    const seen: Seen[] = [];
-    const server: Server = createServer(
-      {
-        key: material.server.keyPem,
-        cert: material.server.certPem,
-        ca: material.ca.certPem,
-        requestCert: true,
-        rejectUnauthorized: true,
-        minVersion: 'TLSv1.3',
-      },
-      (req, res) => {
-        const chunks: Buffer[] = [];
-        req.on('data', (c: Buffer) => chunks.push(c));
-        req.on('end', () => {
-          const entry = {
-            path: `${req.method} ${req.url}`,
-            body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
-          };
-          seen.push(entry);
-          const out = reply(entry);
-          res.setHeader('Content-Type', 'application/json');
-          if ('raw' in out) {
-            res.end(out.raw);
-          } else {
-            res.statusCode = out.status;
-            res.end(JSON.stringify(out.body));
-          }
-        });
-      },
-    );
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    cleanup.push(() => {
-      server.closeAllConnections();
-      server.close();
-    });
-    const config = {
-      ...writeFiles({
-        cert: material.client.certPem,
-        key: material.client.keyPem,
-        ca: material.ca.certPem,
-      }),
-      executorUrl: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    };
-    const client = new ExecutorClient(config);
-    cleanup.push(() => client.onModuleDestroy());
-    return { client, seen };
-  }
 
   const device = {
     id: 'd1',
@@ -1231,5 +1247,181 @@ describe('ExecutorClient unifi actions', () => {
     expect(error).toBeInstanceOf(ExecutorActionError);
     expect(error).toMatchObject({ code: 'confirmation_invalid', status: 409 });
     expect(String((error as Error).message)).not.toContain(TOKEN);
+  });
+});
+
+describe('ExecutorClient proxmox actions', () => {
+  const actor = { id: 'user-4', role: 'operator' };
+  const TOKEN = 'TOKEN-proxmox-77cc';
+  const power = { vmid: 101, node: 'pve1', type: 'qemu', action: 'reboot', status: 'completed' };
+
+  it('reads cluster, nodes and guests as the Go DTOs shape them', async () => {
+    const guest = {
+      vmid: 101,
+      name: 'web',
+      node: 'pve1',
+      type: 'qemu',
+      status: 'running',
+      cpu: 0.5,
+      mem: 1,
+      maxmem: 2,
+      uptimeSeconds: 3,
+      template: false,
+    };
+    const { client, seen } = await start(({ body }) => {
+      const result =
+        body.action === 'proxmox.cluster.status'
+          ? {
+              name: 'lab',
+              clustered: true,
+              quorate: true,
+              nodes: [{ name: 'pve1', online: true, local: true }],
+            }
+          : body.action === 'proxmox.node.list'
+            ? {
+                nodes: [
+                  {
+                    name: 'pve1',
+                    status: 'online',
+                    cpu: 0.1,
+                    maxcpu: 4,
+                    mem: 1,
+                    maxmem: 2,
+                    uptimeSeconds: 5,
+                  },
+                ],
+              }
+            : body.action === 'proxmox.guest.list'
+              ? { guests: [guest] }
+              : { ...guest, cpus: 2, template: undefined };
+      return { status: 200, body: { result } };
+    });
+    expect((await client.getProxmoxClusterStatus(actor, 'lab')).nodes).toHaveLength(1);
+    expect((await client.listProxmoxNodes(actor, 'lab')).nodes[0]?.maxcpu).toBe(4);
+    expect(await client.listProxmoxGuests(actor, 'lab')).toEqual({ guests: [guest] });
+    await client.listProxmoxGuests(actor, 'lab', { type: 'all', node: 'pve1' });
+    expect((await client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'qemu', 101)).cpus).toBe(2);
+    expect(seen.map((s) => s.body)).toEqual([
+      { user: 'user-4', role: 'operator', action: 'proxmox.cluster.status', target: 'lab' },
+      { user: 'user-4', role: 'operator', action: 'proxmox.node.list', target: 'lab' },
+      { user: 'user-4', role: 'operator', action: 'proxmox.guest.list', target: 'lab' },
+      {
+        user: 'user-4',
+        role: 'operator',
+        action: 'proxmox.guest.list',
+        target: 'lab',
+        params: { type: 'all', node: 'pve1' },
+      },
+      {
+        user: 'user-4',
+        role: 'operator',
+        action: 'proxmox.guest.status',
+        target: 'lab',
+        params: { node: 'pve1', type: 'qemu', vmid: 101 },
+      },
+    ]);
+  });
+
+  it('treats null lists as empty and rejects unknown fields and bad values', async () => {
+    let mode = 0;
+    const { client } = await start(() => {
+      mode++;
+      if (mode === 1) return { status: 200, body: { result: { nodes: null } } };
+      if (mode === 2) return { status: 200, body: { result: { guests: [], extra: 1 } } };
+      if (mode === 3) {
+        return { status: 200, body: { result: { ...power, status: 'queued' } } };
+      }
+      return { status: 200, body: { result: { ...power, surprise: true } } };
+    });
+    expect((await client.listProxmoxNodes(actor, 'lab')).nodes).toEqual([]);
+    await expect(client.listProxmoxGuests(actor, 'lab')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+    await expect(client.startProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101)).rejects.toMatchObject(
+      { code: 'upstream_error' },
+    );
+    await expect(client.startProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101)).rejects.toMatchObject(
+      { code: 'upstream_error' },
+    );
+  });
+
+  it('requests the token and acts with identical params; vmid is a number', async () => {
+    const { client, seen } = await start(({ path }) =>
+      path === 'POST /confirmations'
+        ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+        : { status: 200, body: { result: { ...power, upid: 'UPID:pve1:1' } } },
+    );
+    const { token } = await client.requestProxmoxPowerConfirmation(
+      actor,
+      'lab',
+      'reboot',
+      'pve1',
+      'qemu',
+      101,
+    );
+    const result = await client.rebootProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101, token);
+    expect(result).toEqual({ ...power, upid: 'UPID:pve1:1' });
+    expect(seen[0]).toMatchObject({
+      path: 'POST /confirmations',
+      body: {
+        action: 'proxmox.guest.reboot',
+        target: 'lab',
+        params: { node: 'pve1', type: 'qemu', vmid: 101 },
+      },
+    });
+    expect(seen[1]?.body).toMatchObject({
+      action: 'proxmox.guest.reboot',
+      target: 'lab',
+      params: seen[0]?.body.params,
+      confirmationToken: TOKEN,
+    });
+    expect(typeof (seen[1]?.body.params as { vmid: unknown }).vmid).toBe('number');
+  });
+
+  it('start needs no token; shutdown and stop send theirs', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: power } }));
+    await client.startProxmoxGuest(actor, 'lab', 'pve1', 'lxc', 200);
+    await client.shutdownProxmoxGuest(actor, 'lab', 'pve1', 'lxc', 200, TOKEN);
+    await client.stopProxmoxGuest(actor, 'lab', 'pve1', 'lxc', 200, TOKEN);
+    expect(seen.map((s) => s.body.action)).toEqual([
+      'proxmox.guest.start',
+      'proxmox.guest.shutdown',
+      'proxmox.guest.stop',
+    ]);
+    expect(seen[0]?.body).not.toHaveProperty('confirmationToken');
+    expect(seen[1]?.body.confirmationToken).toBe(TOKEN);
+  });
+
+  it('rejects invalid node, type, vmid or a missing token before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: {} }));
+    const bad = [
+      client.getProxmoxGuestStatus(actor, 'lab', '../x', 'qemu', 101),
+      client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'all', 101),
+      client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'qemu', 99),
+      client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'qemu', 1.5),
+      client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'qemu', 1_000_000_000),
+      client.listProxmoxGuests(actor, 'lab', { type: 'vm' }),
+      client.listProxmoxGuests(actor, 'lab', { node: 'a/b' }),
+      client.requestProxmoxPowerConfirmation(actor, 'lab', 'stop', 'pve1', 'qemu', 0),
+      client.stopProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101, ''),
+    ];
+    for (const p of bad) await expect(p).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(seen).toEqual([]);
+  });
+
+  it('the power timeout lies between the executor deadline (25 s) and the invoke deadline (30 s)', () => {
+    expect(PROXMOX_POWER_TIMEOUT_MS).toBeGreaterThan(25_000);
+    expect(PROXMOX_POWER_TIMEOUT_MS).toBeLessThan(30_000);
+  });
+
+  it('a timed-out power action is upstream_timeout and is not retried', async () => {
+    const { client, seen } = await start(() => ({ hang: true }));
+    // Test hook: shorten the (real) 27 s timeout.
+    (client as unknown as { powerTimeoutMs: number }).powerTimeoutMs = 150;
+    await expect(
+      client.stopProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101, TOKEN),
+    ).rejects.toMatchObject({ code: 'upstream_timeout' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen).toHaveLength(1);
   });
 });
