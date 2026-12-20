@@ -17,20 +17,26 @@ change one, say so in the plan instead of silently deviating.
 - `plugins/*` - plugins, one package per plugin.
 - `services/executor` - Go service, the only place for credentials and
   upstream API calls.
+- `services/agent` - Go host agent, standard library only. Its only credential
+  is its own client certificate. No shell; the only process call is the fixed
+  `systemctl show`.
+- `scripts` - shell scripts for checks, the agent installer and releases.
 
 ## Commands
 
 Run from the repository root.
 
-| What                   | Command                                  |
-| ---------------------- | ---------------------------------------- |
-| Install                | `pnpm install --frozen-lockfile`         |
-| Everything (before PR) | `pnpm check`                             |
-| Single package tests   | `pnpm --filter @orvo/api test`           |
-| Typecheck              | `pnpm typecheck`                         |
-| Lint / format          | `pnpm lint`, `pnpm format`               |
-| Go executor            | `pnpm check:go` (gofmt, go vet, go test) |
-| Build                  | `pnpm build`                             |
+| What                   | Command                                       |
+| ---------------------- | --------------------------------------------- |
+| Install                | `pnpm install --frozen-lockfile`              |
+| Everything (before PR) | `pnpm check`                                  |
+| Single package tests   | `pnpm --filter @orvo/api test`                |
+| Typecheck              | `pnpm typecheck`                              |
+| Lint / format          | `pnpm lint`, `pnpm format`                    |
+| Go executor and agent  | `pnpm check:go` (gofmt, go vet, go test)      |
+| Shell checks           | `pnpm check:sh` (shellcheck, installer tests) |
+| Agent release          | `pnpm release:agent`                          |
+| Build                  | `pnpm build`                                  |
 
 `pnpm check:go` skips with a notice if Go is not installed; CI always runs it.
 If you change Go code and cannot run Go locally, say so in the PR description.
@@ -70,12 +76,18 @@ Packages that import `@orvo/plugin-sdk` need it built first
 
 - Prefer the standard library and existing dependencies. A new dependency
   needs a short justification in the PR description.
-- Go executor: standard library only unless a decision record allows a module.
+- Go executor and agent: standard library only unless a decision record allows a module.
 - pnpm refuses package versions younger than 3 days (`minimumReleaseAge`) and
   dependency build scripts (`strictDepBuilds`). Do not weaken these settings;
   if a package really needs a build script, add it to `allowBuilds` and explain
   why in the PR.
 - Use `pnpm`, never `npm` or `yarn`. Commit `pnpm-lock.yaml` changes.
+
+### Scripts
+
+- Start shell scripts with `set -euo pipefail` and quote all variables.
+- Never pipe a download into a shell. Verify checksums (and signatures once
+  releases are signed, see #64) before changing a system.
 
 ### Code style
 
