@@ -197,6 +197,10 @@ func (c *Client) StreamLogs(ctx context.Context, namespace, pod string, opts Log
 	}
 
 	switch {
+	case readErr == nil && (parent.Err() != nil || ctx.Err() != nil):
+		// The transport may report a cancelled body as a plain EOF, so a
+		// clean end only counts as completed while both contexts are live.
+		return endOrError(parent, ctx, context.Canceled)
 	case readErr == nil:
 		return action.EndCompleted, nil
 	case errors.Is(readErr, errMaxBytes):
