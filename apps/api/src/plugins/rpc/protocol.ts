@@ -181,6 +181,14 @@ export const EXECUTOR_ACTIONS = [
   'unifi.device.list',
   'unifi.client.list',
   'unifi.device.restart',
+  'proxmox.cluster.status',
+  'proxmox.node.list',
+  'proxmox.guest.list',
+  'proxmox.guest.status',
+  'proxmox.guest.start',
+  'proxmox.guest.shutdown',
+  'proxmox.guest.reboot',
+  'proxmox.guest.stop',
 ] as const;
 export type ExecutorAction = (typeof EXECUTOR_ACTIONS)[number];
 
@@ -191,13 +199,25 @@ export const sitePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 /** Six hex pairs separated by `:`; upper case is accepted and lower-cased once, here. */
 export const macPattern = /^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$/;
 
-const DOCKER_ACTIONS: readonly string[] = EXECUTOR_ACTIONS.filter((a) => a.startsWith('docker.'));
+/** Proxmox node name; same pattern as the executor (nodeNameRE). */
+export const proxmoxNodePattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/;
+/** Proxmox vmid bounds; same as the executor. */
+export const PROXMOX_MIN_VMID = 100;
+export const PROXMOX_MAX_VMID = 999_999_999;
+
+const ARG_FIELDS = ['id', 'all', 'site', 'mac', 'node', 'type', 'vmid'] as const;
+const ALLOWED_ARGS: Record<string, readonly (typeof ARG_FIELDS)[number][]> = {
+  docker: ['id', 'all'],
+  unifi: ['site', 'mac'],
+  proxmox: ['node', 'type', 'vmid'],
+};
 
 /**
  * `core.executor.invoke` params. The plugin never names a user or a plugin:
  * the actor comes from the invoke context, the plugin from the connection.
  * Which `args` fields are allowed depends on the action family: Docker actions
- * take `id`/`all` only, UniFi actions `site`/`mac` only.
+ * take `id`/`all` only, UniFi actions `site`/`mac` only, Proxmox actions
+ * `node`/`type`/`vmid` only.
  */
 export const executorInvokeParamsSchema = z
   .object({
@@ -214,19 +234,24 @@ export const executorInvokeParamsSchema = z
           .regex(macPattern)
           .transform((v) => v.toLowerCase())
           .optional(),
+        node: z.string().regex(proxmoxNodePattern).optional(),
+        type: z.enum(['qemu', 'lxc', 'all']).optional(),
+        vmid: z.number().int().min(PROXMOX_MIN_VMID).max(PROXMOX_MAX_VMID).optional(),
       })
       .strict()
       .default({}),
   })
   .strict()
   .superRefine((value, ctx) => {
-    const foreign = DOCKER_ACTIONS.includes(value.action)
-      ? (['site', 'mac'] as const)
-      : (['id', 'all'] as const);
-    for (const field of foreign) {
-      if (value.args[field] !== undefined) {
+    const allowed = ALLOWED_ARGS[value.action.slice(0, value.action.indexOf('.'))] ?? [];
+    for (const field of ARG_FIELDS) {
+      if (!allowed.includes(field) && value.args[field] !== undefined) {
         ctx.addIssue({ code: 'custom', path: ['args', field], message: 'not allowed here' });
       }
+    }
+    // `all` is only a filter value of proxmox.guest.list.
+    if (value.args.type === 'all' && value.action !== 'proxmox.guest.list') {
+      ctx.addIssue({ code: 'custom', path: ['args', 'type'], message: 'not allowed here' });
     }
   });
 export type ExecutorInvokeParams = z.infer<typeof executorInvokeParamsSchema>;

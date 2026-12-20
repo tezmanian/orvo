@@ -122,6 +122,57 @@ describe('invoke schemas', () => {
     }
   });
 
+  describe('Proxmox actions', () => {
+    const base = { invokeId: 'i1', host: 'lab' };
+    const guest = { node: 'pve1', type: 'qemu', vmid: 101 };
+    const ok = (action: string, args: object) =>
+      executorInvokeParamsSchema.safeParse({ ...base, action, args }).success;
+
+    it('accepts the eight Proxmox actions with their args', () => {
+      expect(ok('proxmox.cluster.status', {})).toBe(true);
+      expect(ok('proxmox.node.list', {})).toBe(true);
+      expect(ok('proxmox.guest.list', {})).toBe(true);
+      expect(ok('proxmox.guest.list', { type: 'all', node: 'pve1' })).toBe(true);
+      for (const verb of ['status', 'start', 'shutdown', 'reboot', 'stop']) {
+        expect(ok(`proxmox.guest.${verb}`, guest), verb).toBe(true);
+      }
+    });
+
+    it('checks node, type and vmid bounds', () => {
+      for (const args of [
+        { ...guest, node: '' },
+        { ...guest, node: '-pve' },
+        { ...guest, node: 'pve/1' },
+        { ...guest, node: 'a'.repeat(64) },
+        { ...guest, type: 'vm' },
+        { ...guest, vmid: 99 },
+        { ...guest, vmid: 1_000_000_000 },
+        { ...guest, vmid: 1.5 },
+        { ...guest, vmid: '101' },
+      ]) {
+        expect(ok('proxmox.guest.start', args), JSON.stringify(args)).toBe(false);
+      }
+      expect(ok('proxmox.guest.start', { ...guest, vmid: 100 })).toBe(true);
+      expect(ok('proxmox.guest.start', { ...guest, vmid: 999_999_999 })).toBe(true);
+      expect(ok('proxmox.guest.start', { ...guest, node: 'a'.repeat(63) })).toBe(true);
+    });
+
+    it("allows type 'all' only for proxmox.guest.list", () => {
+      expect(ok('proxmox.guest.status', { ...guest, type: 'all' })).toBe(false);
+      expect(ok('proxmox.guest.stop', { ...guest, type: 'all' })).toBe(false);
+    });
+
+    it('rejects foreign families and unknown fields, and Proxmox fields elsewhere', () => {
+      expect(ok('proxmox.guest.status', { ...guest, id: 'c1' })).toBe(false);
+      expect(ok('proxmox.guest.status', { ...guest, site: 'default' })).toBe(false);
+      expect(ok('proxmox.guest.status', { ...guest, cmd: 'x' })).toBe(false);
+      expect(ok('docker.container.list', { node: 'pve1' })).toBe(false);
+      expect(ok('docker.container.start', { id: 'c1', vmid: 101 })).toBe(false);
+      expect(ok('unifi.site.list', { type: 'qemu' })).toBe(false);
+      expect(ok('proxmox.guest.nuke', guest)).toBe(false);
+    });
+  });
+
   describe('UniFi actions', () => {
     const base = { invokeId: 'i1', host: 'home' };
     const mac = 'aa:bb:cc:dd:ee:01';
