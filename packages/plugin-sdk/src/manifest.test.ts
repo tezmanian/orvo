@@ -157,6 +157,62 @@ describe('ui contributions', () => {
   });
 });
 
+describe('workloads source and logs view', () => {
+  const withLogs = () => {
+    const m = docker();
+    m.actions.push({ id: 'logs', label: 'Logs', targets: [m.resources[0].kind] });
+    m.ui.views.push({
+      type: 'logs',
+      id: 'container-logs',
+      title: 'Logs',
+      resource: m.resources[0].kind,
+      action: 'logs',
+    });
+    return m;
+  };
+
+  it('accepts category and sourceLabel, rejects unknown category', () => {
+    let m = docker();
+    m.resources[0].category = 'workload';
+    m.resources[0].sourceLabel = 'Docker';
+    expect(parseManifest(m).ok).toBe(true);
+    m = docker();
+    m.resources[0].category = 'cluster';
+    expect(parseManifest(m).ok).toBe(false);
+  });
+
+  it('rejects sourceLabel without category', () => {
+    const m = docker();
+    m.resources[0].sourceLabel = 'Docker';
+    expect(errorsOf(m).join()).toContain("'sourceLabel' requires 'category'");
+  });
+
+  it('accepts a logs view without navigation entry', () => {
+    expect(parseManifest(withLogs()).ok).toBe(true);
+  });
+
+  it('rejects dangling logs view references and extra fields', () => {
+    let m = withLogs();
+    m.ui.views.at(-1).resource = 'nope.kind';
+    expect(errorsOf(m).join()).toContain('unknown resource kind');
+    m = withLogs();
+    m.ui.views.at(-1).action = 'nope';
+    expect(errorsOf(m).join()).toContain("unknown action 'nope'");
+    m = withLogs();
+    m.actions.at(-1).targets = [m.resources[1]?.kind ?? 'other.kind'];
+    expect(errorsOf(m).join()).toContain('does not target');
+    m = withLogs();
+    m.ui.views.at(-1).columns = [];
+    expect(parseManifest(m).ok).toBe(false);
+  });
+
+  it('rejects a navigation entry pointing to a logs view', () => {
+    const m = withLogs();
+    m.ui.navigation.push({ id: 'logs-nav', label: 'Logs', icon: 'box', view: 'container-logs' });
+    expect(errorsOf(m).join()).toContain('cannot be a navigation entry');
+  });
+});
+
 describe('parseManifest robustness', () => {
   it('never throws on garbage', () => {
     for (const x of [null, undefined, '{}', [], 42, [1], { manifestVersion: 1 }]) {
