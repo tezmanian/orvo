@@ -1,0 +1,104 @@
+{
+  "manifestVersion": 1,
+  "id": "proxmox",
+  "name": "Proxmox",
+  "version": "0.1.0",
+  "description": "Manage Proxmox VE guests (LXC and QEMU).",
+  "resources": [
+    {
+      "kind": "proxmox.node",
+      "label": "Proxmox node",
+      "category": "host",
+      "sourceLabel": "Proxmox"
+    },
+    {
+      "kind": "proxmox.guest",
+      "label": "Proxmox guest",
+      "category": "workload",
+      "sourceLabel": "Proxmox"
+    }
+  ],
+  "permissions": ["resources.read", "resources.write", "executor.invoke"],
+  "actions": [
+    { "id": "start", "label": "Start", "targets": ["proxmox.guest"] },
+    {
+      "id": "shutdown",
+      "label": "Shut down",
+      "targets": ["proxmox.guest"],
+      "destructive": true,
+      "confirm": "Shut down this guest?"
+    },
+    {
+      "id": "reboot",
+      "label": "Reboot",
+      "targets": ["proxmox.guest"],
+      "destructive": true,
+      "confirm": "Reboot this guest?"
+    },
+    {
+      "id": "stop",
+      "label": "Stop (hard)",
+      "targets": ["proxmox.guest"],
+      "destructive": true,
+      "confirm": "Stop this guest immediately? Unsaved data may be lost."
+    }
+  ],
+  "ui": {
+    "views": [
+      {
+        "type": "table",
+        "id": "node-list",
+        "title": "Nodes",
+        "resource": "proxmox.node",
+        "columns": [
+          { "field": "name", "label": "Name" },
+          { "field": "status", "label": "Status" },
+          { "field": "cpu", "label": "CPU" },
+          { "field": "mem", "label": "RAM" }
+        ]
+      },
+      {
+        "type": "table",
+        "id": "guest-list",
+        "title": "Guests",
+        "resource": "proxmox.guest",
+        "columns": [
+          { "field": "name", "label": "Name" },
+          { "field": "type", "label": "Type" },
+          { "field": "node", "label": "Node" },
+          { "field": "status", "label": "Status" },
+          { "field": "cpu", "label": "CPU" },
+          { "field": "mem", "label": "RAM" }
+        ],
+        "rowActions": ["start", "shutdown", "reboot", "stop"]
+      },
+      {
+        "type": "detail",
+        "id": "guest-detail",
+        "title": "Guest",
+        "resource": "proxmox.guest",
+        "sections": [
+          {
+            "title": "General",
+            "fields": [
+              { "field": "name", "label": "Name" },
+              { "field": "vmid", "label": "VMID" },
+              { "field": "type", "label": "Type" },
+              { "field": "node", "label": "Node" },
+              { "field": "status", "label": "Status" }
+            ]
+          },
+          {
+            "title": "Resources",
+            "fields": [
+              { "field": "cpu", "label": "CPU" },
+              { "field": "mem", "label": "RAM" },
+              { "field": "maxmem", "label": "RAM limit" },
+              { "field": "webUrl", "label": "Proxmox web UI" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
