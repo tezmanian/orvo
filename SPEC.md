@@ -101,6 +101,13 @@ These rules apply to every feature and every plugin:
   Proxmox task (bounded), is idempotent for start/stop and audits every call.
   They need the extra `VM.PowerMgmt` privilege, so the read-only token stays the
   default (`docs/proxmox-token-privileges.md`).
+- **Proxmox plugin.** `plugins/proxmox` adds the views Nodes, Guests (status,
+  CPU, RAM) and Guest detail, and the power actions with confirmation for
+  destructive ones. The detail view has a text field `webUrl` for the native
+  Proxmox UI; it is empty until the core can supply the base URL, and it is not
+  clickable yet. The plugin does not provide `container.exec` (no `pct exec`
+  in the REST API) or `container.device.attach` (root-only in Proxmox), so
+  actions that require them are not offered for Proxmox guests.
 - **Docker through the API.** `/api/docker/hosts` lists the executor's Docker
   endpoints; containers can be listed and inspected (`viewer`) and started,
   stopped and restarted (`operator`). Stop and restart need a one-time

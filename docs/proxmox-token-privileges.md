@@ -178,3 +178,25 @@ certificate verification off.
 
   Compare it with a trusted source before you pin it. After the certificate is
   renewed, the fingerprint has to be updated.
+
+## Limits for container.exec and container.device.attach
+
+The Proxmox plugin (`plugins/proxmox`) does **not** provide the capabilities
+`container.exec` and `container.device.attach`. Actions of other plugins that
+require them (for example joining a Tailscale network) are therefore not
+offered for Proxmox guests.
+
+- **`container.exec`:** the Proxmox REST API has no equivalent of `pct exec`.
+  Running a command inside an LXC container needs shell access on the node,
+  which the executor deliberately does not have (no endpoint runs arbitrary
+  commands). A host-agent based way may come later.
+- **`container.device.attach`:** passing a device such as `/dev/net/tun` to an
+  LXC container means setting a `devN` entry in the container configuration.
+  Proxmox allows this through the API only for `root@pam`; an API token with
+  `VM.Config.Options` is refused. Orvo does not use a root token, so the
+  capability is not offered. Workaround: configure the device manually on the
+  node (`pct set <vmid> -dev0 /dev/net/tun`) or by hand in
+  `/etc/pve/lxc/<vmid>.conf`.
+
+The plugin declares no credential. The token stays in the executor
+(`proxmox.json`, `credentialId`).
