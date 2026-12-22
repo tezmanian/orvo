@@ -901,12 +901,25 @@ audit entry is the only log entry.
 
 ## UniFi integration
 
-Parts 1 and 2 of the UniFi plugin: the executor can read sites, devices and
+Parts 1 to 4 of the UniFi plugin: the executor can read sites, devices and
 clients of a local UniFi Network controller or UniFi OS console and restart a
 device (destructive, confirmed, audited). The API broker
 (`core.executor.invoke`, see Plugin host) passes these four actions on to
-plugins; the plugin itself follows in a later ticket. Package: `services/executor/internal/unifi`
-(standard library only).
+plugins. Package: `services/executor/internal/unifi` (standard library only).
+
+**Plugin (`plugins/unifi`, `@orvo/plugin-unifi`).** Manifest with resources
+`unifi.site`, `unifi.device`, `unifi.client` (category `network`, source label
+`UniFi`, no navigation), three table views, the destructive `restart` action
+for devices and the permissions `resources.read`, `resources.write`,
+`executor.invoke`. The process (`dist/index.js`) speaks protocol 2 over stdio
+(handshake, health, shutdown, `plugin.invoke`); `src/handlers.ts` maps
+`site.list`, `device.list`, `client.list` and `restart` to the four executor
+actions via `core.executor.invoke`, with host and site taken from the
+`unifi.device` resource id. The plugin never sees a confirmation token and
+holds no credentials; it does no network or file access. Link building
+(`src/native-url.ts`) accepts only `http`/`https` base URLs without userinfo,
+query or fragment and rejects traversal. Open points (source of the base URL,
+data path of the views): [docs/unifi.md](docs/unifi.md).
 
 **Configuration.** Named controllers come from `<data-dir>/unifi.json`
 (override: `ORVO_EXECUTOR_UNIFI_CONFIG`; mode 0600, max 64 KiB, unknown fields
