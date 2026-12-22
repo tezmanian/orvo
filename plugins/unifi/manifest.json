@@ -1,0 +1,64 @@
+{
+  "manifestVersion": 1,
+  "id": "unifi",
+  "name": "UniFi",
+  "version": "0.1.0",
+  "description": "Sites, devices and clients of a UniFi controller; restart devices.",
+  "resources": [
+    { "kind": "unifi.site", "label": "Site", "category": "network", "sourceLabel": "UniFi" },
+    { "kind": "unifi.device", "label": "Device", "category": "network", "sourceLabel": "UniFi" },
+    { "kind": "unifi.client", "label": "Client", "category": "network", "sourceLabel": "UniFi" }
+  ],
+  "permissions": ["resources.read", "resources.write", "executor.invoke"],
+  "actions": [
+    {
+      "id": "restart",
+      "label": "Restart",
+      "targets": ["unifi.device"],
+      "destructive": true,
+      "confirm": "Restart this device? Connected clients lose their connection briefly."
+    }
+  ],
+  "ui": {
+    "views": [
+      {
+        "type": "table",
+        "id": "site-list",
+        "title": "Sites",
+        "resource": "unifi.site",
+        "columns": [
+          { "field": "name", "label": "Name" },
+          { "field": "description", "label": "Description" }
+        ]
+      },
+      {
+        "type": "table",
+        "id": "device-list",
+        "title": "Devices",
+        "resource": "unifi.device",
+        "columns": [
+          { "field": "name", "label": "Name" },
+          { "field": "model", "label": "Model" },
+          { "field": "ip", "label": "IP" },
+          { "field": "status", "label": "Status" },
+          { "field": "uptime", "label": "Uptime" },
+          { "field": "firmware", "label": "Firmware" }
+        ],
+        "rowActions": ["restart"]
+      },
+      {
+        "type": "table",
+        "id": "client-list",
+        "title": "Clients",
+        "resource": "unifi.client",
+        "columns": [
+          { "field": "name", "label": "Name" },
+          { "field": "ip", "label": "IP" },
+          { "field": "mac", "label": "MAC" },
+          { "field": "connection", "label": "Connection" },
+          { "field": "ssid", "label": "SSID" }
+        ]
+      }
+    ]
+  }
+}
