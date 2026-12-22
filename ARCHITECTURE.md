@@ -26,7 +26,7 @@ reasoning are in [docs/decisions](docs/decisions).
 | `apps/web`            | TypeScript, Next  | UI only. Renders core pages and generic plugin views. Calls the API.        |
 | `apps/api`            | TypeScript, Nest  | Sessions, users/roles, audit log, plugin host, job queue, API for the UI.   |
 | `packages/plugin-sdk` | TypeScript        | Plugin manifest v1 (zod + JSON Schema) shared by API and plugins.           |
-| `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). Added by tickets.                |
+| `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). `plugins/docker` exists.         |
 | `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs.  |
 | `services/agent`      | Go (stdlib only)  | Host agent: enrols once, then runs two fixed host actions for the executor. |
 
@@ -1390,3 +1390,24 @@ log, Docker summary.
   `services/agent` (standard library only).
 - Every package has `typecheck` and `test` scripts; root `pnpm check` runs
   everything (see [AGENTS.md](AGENTS.md)).
+
+## Docker plugin
+
+`plugins/docker` (`@orvo/plugin-docker`, ADR 0003) is the first first-party plugin. It holds no
+credentials and only talks to the core over stdio JSON-RPC (protocol v2).
+
+- **Manifest** (`manifest.json`, the file the catalog reads): resources `docker.host` (category
+  `host`) and `docker.container` (category `workload`), both with source label `Docker`, so they
+  appear in the fixed Hosts and Workloads sections; the plugin adds no sidebar entries. Actions
+  `start`, `stop`, `restart` (`stop` and `restart` are `destructive` with a confirm text).
+  `container.logs`, `container.sidecar` and `container.exec` are pure capability declarations
+  without an action or code. A logs view is a follow-up: the broker allowlist does not expose the
+  stream action.
+- **Process** (`src/`): `rpc.ts` answers `core.handshake`, `core.health`, `core.shutdown` and
+  `plugin.invoke` and sends `core.executor.invoke` with the `invokeId` of the running invoke.
+  `executor.ts` is a thin client for the five fixed broker actions (`docker.container.list`,
+  `inspect`, `start`, `stop`, `restart`); every upstream answer is checked with zod and failures
+  map to stable error codes without raw text. `protocol.ts` mirrors the core protocol constants;
+  `protocol.test.ts` compares them with the core sources.
+- The entry point is `dist/index.js` (run `pnpm build`). The core Docker code stays in place until
+  a later ticket removes it.
