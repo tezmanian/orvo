@@ -18,3 +18,4 @@ fi
 
 bash scripts/test-install-agent.sh
 bash scripts/test-deploy.sh
+bash scripts/test-deploy-scripts.sh
