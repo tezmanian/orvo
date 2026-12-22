@@ -21,14 +21,14 @@ reasoning are in [docs/decisions](docs/decisions).
                    SQLite (default) / PostgreSQL (later)
 ```
 
-| Path                  | Language          | Responsibility                                                              |
-| --------------------- | ----------------- | --------------------------------------------------------------------------- |
-| `apps/web`            | TypeScript, Next  | UI only. Renders core pages and generic plugin views. Calls the API.        |
-| `apps/api`            | TypeScript, Nest  | Sessions, users/roles, audit log, plugin host, job queue, API for the UI.   |
-| `packages/plugin-sdk` | TypeScript        | Plugin manifest v1 (zod + JSON Schema) shared by API and plugins.           |
-| `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). `plugins/docker` exists.         |
-| `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs.  |
-| `services/agent`      | Go (stdlib only)  | Host agent: enrols once, then runs two fixed host actions for the executor. |
+| Path                  | Language          | Responsibility                                                                         |
+| --------------------- | ----------------- | -------------------------------------------------------------------------------------- |
+| `apps/web`            | TypeScript, Next  | UI only. Renders core pages and generic plugin views. Calls the API.                   |
+| `apps/api`            | TypeScript, Nest  | Sessions, users/roles, audit log, plugin host, job queue, API for the UI.              |
+| `packages/plugin-sdk` | TypeScript        | Plugin manifest v1 (zod + JSON Schema) shared by API and plugins.                      |
+| `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). `plugins/docker`, `unifi`, `proxmox` exist. |
+| `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs.             |
+| `services/agent`      | Go (stdlib only)  | Host agent: enrols once, then runs two fixed host actions for the executor.            |
 
 ### Web app shell
 
@@ -898,6 +898,32 @@ responses: `upstream_error` (502). External messages are generic; status
 codes and transport details appear only in the action log (`reason`), never
 the token or the request URL. The actions do not change state, so the dispatch
 audit entry is the only log entry.
+
+### Proxmox plugin
+
+`plugins/proxmox` declares the resources `proxmox.node` (category host) and
+`proxmox.guest` (category workload, source label Proxmox) and the actions
+`start` plus the destructive `shutdown`, `reboot` and `stop` (each with a
+confirm text). Views: `node-list`, `guest-list` (name, type, node, status, CPU,
+RAM, row actions) and `guest-detail`. There is no `ui.navigation`; placement
+follows from category and source label. The plugin process follows the Docker
+plugin: `core.handshake`, `core.health`, `core.shutdown` and `plugin.invoke`,
+which it turns into `core.executor.invoke` calls. Cluster, node, type and vmid
+come only from the resource id (`<cluster>:<node>:<type>:<vmid>`); everything
+else is rejected before the call. The plugin holds no credential and no
+confirmation token; the broker fetches the token.
+
+- **`webUrl`:** the detail view has a plain text field `webUrl` for the link to
+  the native Proxmox UI. The executor's read path does not return the base URL
+  of the cluster, so the field stays empty for now; a clickable link needs a
+  non-secret base URL from the core and a link field type in the manifest.
+- **Not offered:** `container.exec` and `container.device.attach`. The REST
+  API has no `pct exec`, and device passthrough through an API token works only
+  for `root@pam` (`docs/proxmox-token-privileges.md`). Actions of other
+  plugins that require these capabilities disappear for Proxmox guests.
+- **Data for the views:** the manifest only declares the tables; filling them
+  from `proxmox.node.list` and `proxmox.guest.list` is the core's job and not
+  part of the plugin process.
 
 ## UniFi integration
 
