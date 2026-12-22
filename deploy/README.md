@@ -28,6 +28,36 @@ This directory contains the supported way to run Orvo on a homelab machine
   published yet).
 - Network access for the build (base images, npm packages).
 
+## Quick install and update
+
+From a clone of this repository (never pipe the scripts into a shell). The
+manual steps below stay valid; the scripts only automate them.
+
+```sh
+scripts/install.sh              # first install, safe to run again
+scripts/update.sh               # backup, git pull --ff-only, rebuild, health check
+```
+
+`scripts/install.sh` checks Linux, Docker Engine, Compose v2.23+, buildx, git
+and the free port, creates `deploy/.env` (mode 0600, `DOCKER_GID` detected) if
+it is missing and never overwrites an existing one, refuses Dockerfiles that
+still contain `REPLACE_ME` digests (run `scripts/pin-images.sh` first, the
+script never pins silently), builds, starts, waits until `executor`, `api` and
+`web` are healthy and prints the URL and the command that shows the one-time
+setup token (it does not print the token). It binds to `127.0.0.1` unless you
+pass `--bind <ipv4>` and/or `--origin <https-url>`, which edit only the known
+keys in `deploy/.env` and print the TLS note (see "Access from the LAN"
+below). Other options: `--timeout <sec>`, `--dry-run`, `--help`.
+
+`scripts/update.sh` refuses to run with local changes, fetches, shows the
+commits that will be applied, takes the backup described under "Backup" (in
+`~/orvo-backups/orvo-<timestamp>`, change with `--backup-dir`; encrypt
+`executor-key.tgz` and store it separately), updates (`--ref <tag|commit>`
+instead of a pull), rebuilds, restarts and waits for health. If anything fails
+it exits non-zero and prints the exact rollback steps; it never rolls back by
+itself. `--no-backup` skips the backup with a warning. Other options:
+`--timeout <sec>`, `--dry-run`, `--help`.
+
 ## Pin the base images (once, and on every base image update)
 
 Base images in the Dockerfiles are pinned by digest. A fresh checkout may still
