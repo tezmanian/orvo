@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -109,6 +109,22 @@ describe('discovery', () => {
     expect((await catalog.get('linked-manifest')).state).toBe('invalid');
     expect((await catalog.get('linked-dir')).state).toBe('invalid');
     expect((await catalog.list()).map((p) => p.pluginId)).not.toContain('outside');
+  });
+
+  it('recognises the real UniFi plugin manifest as a valid plugin awaiting approval', async () => {
+    const manifest = readFileSync(
+      new URL('../../../../plugins/unifi/manifest.json', import.meta.url),
+      'utf8',
+    );
+    fixture.write('unifi', manifest);
+    await catalog.rescan();
+    expect(await catalog.get('unifi')).toMatchObject({
+      pluginId: 'unifi',
+      state: 'pending-approval',
+      requestedPermissions: ['executor.invoke', 'resources.read', 'resources.write'],
+      approvedPermissions: null,
+      errors: [],
+    });
   });
 
   it('ignores plain files and directories with unsupported names', async () => {

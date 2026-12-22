@@ -45,14 +45,14 @@ This file describes _what_ Orvo does. _How_ it is built is in
 
 ## Planned plugins (roadmap order)
 
-| Plugin     | First scope                                                                |
-| ---------- | -------------------------------------------------------------------------- |
-| Docker     | Hosts, containers (read-only first), start/stop/restart, logs, compose     |
-| Proxmox VE | Nodes, VMs, LXC, power actions, (later) create from template, snapshots    |
-| Tailscale  | Devices, auth keys, "join tailnet" action for LXC and Docker workloads     |
-| UniFi      | Sites, devices, clients, device restart (reads and restart in executor)    |
-| Kubernetes | Clusters (existing kubeconfig), namespaces, workloads, logs, scale/restart |
-| WireGuard  | Interfaces and peers on hosts with the Orvo host agent                     |
+| Plugin     | First scope                                                                        |
+| ---------- | ---------------------------------------------------------------------------------- |
+| Docker     | Hosts, containers (read-only first), start/stop/restart, logs, compose             |
+| Proxmox VE | Nodes, VMs, LXC, power actions, (later) create from template, snapshots            |
+| Tailscale  | Devices, auth keys, "join tailnet" action for LXC and Docker workloads             |
+| UniFi      | Sites, devices, clients, device restart (plugin in `plugins/unifi`, docs/unifi.md) |
+| Kubernetes | Clusters (existing kubeconfig), namespaces, workloads, logs, scale/restart         |
+| WireGuard  | Interfaces and peers on hosts with the Orvo host agent                             |
 
 ## Security baseline
 
