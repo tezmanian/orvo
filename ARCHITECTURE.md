@@ -1064,8 +1064,13 @@ A test pins the table. PATCH is never retried. Limits: 4 MiB per response,
 request timeout (default 10 s, max 120 s), `limit=500` and at most 500 entries
 per list (`truncated` flag).
 
-**Actions** (target = cluster name):
+**Actions** (target = cluster name, except `k8s.cluster.list`):
 
+- `k8s.cluster.list` (viewer, no params; the target is the fixed placeholder
+  `_clusters`, which can never be a cluster name) -> `{clusters: [{name}]}`,
+  sorted, names only (no credential reference, server URL, CA data or
+  timeout). Opens no client and reads no credential. Like the other `k8s.*`
+  actions it only exists if `kubernetes.json` is present.
 - `k8s.namespace.list` (viewer, no params) -> `{namespaces, truncated}`
 - `k8s.workload.list` (viewer; `namespace`: DNS-1123 label, max 63; `kind`:
   `deployment`, `statefulset` or `daemonset`) -> `{workloads, truncated}`
