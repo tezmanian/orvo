@@ -6,6 +6,7 @@ import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../config/config.js';
 import {
@@ -295,6 +296,11 @@ describe('ExecutorClient', () => {
             'restartKubernetesWorkload',
             'requestKubernetesScaleConfirmation',
             'scaleKubernetesWorkload',
+            'listWireGuardInterfaces',
+            'listWireGuardPeers',
+            'addWireGuardPeer',
+            'requestWireGuardPeerRemoveConfirmation',
+            'removeWireGuardPeer',
           ].includes(m),
       ),
     ).toEqual([]);
@@ -1635,5 +1641,174 @@ describe('ExecutorClient kubernetes actions', () => {
       .catch((e: unknown) => e as Error);
     expect(error).toBeInstanceOf(ExecutorActionError);
     expect(JSON.stringify([(error as Error).message, error])).not.toContain(TOKEN);
+  });
+});
+
+describe('ExecutorClient wireguard actions', () => {
+  const actor = { id: 'user-6', role: 'operator' };
+  const AGENT = 'a'.repeat(32);
+  const KEY = Buffer.alloc(32, 7).toString('base64');
+  const PRIVATE = Buffer.alloc(32, 9).toString('base64');
+  const TOKEN = 'TOKEN-wg-77aa';
+  const added = {
+    interface: 'wg0',
+    publicKey: KEY,
+    allowedIps: ['10.8.0.2/32'],
+    privateKey: PRIVATE,
+    config: `[Interface]\nPrivateKey = ${PRIVATE}\n`,
+  };
+
+  it('reads interfaces and peers; the interface is sent along when given', async () => {
+    const { client, seen } = await start(({ body }) => ({
+      status: 200,
+      body: {
+        result:
+          body.action === 'wireguard.interface.list'
+            ? {
+                interfaces: [
+                  { name: 'wg0', publicKey: KEY, listenPort: 51820, fwmark: 0, peerCount: 1 },
+                ],
+              }
+            : {
+                interface: 'wg0',
+                peers: [
+                  {
+                    publicKey: KEY,
+                    endpoint: '',
+                    allowedIps: ['10.8.0.2/32'],
+                    latestHandshake: 0,
+                    transferRx: 1,
+                    transferTx: 2,
+                    persistentKeepalive: 0,
+                  },
+                ],
+              },
+      },
+    }));
+    expect((await client.listWireGuardInterfaces(actor, AGENT, 'wg0')).interfaces).toHaveLength(1);
+    expect((await client.listWireGuardPeers(actor, AGENT, 'wg0')).peers[0]?.publicKey).toBe(KEY);
+    expect(seen.map((s) => s.body)).toEqual([
+      {
+        user: 'user-6',
+        role: 'operator',
+        action: 'wireguard.interface.list',
+        target: AGENT,
+        params: { interface: 'wg0' },
+      },
+      {
+        user: 'user-6',
+        role: 'operator',
+        action: 'wireguard.peer.list',
+        target: AGENT,
+        params: { interface: 'wg0' },
+      },
+    ]);
+  });
+
+  it('rejects unknown fields and wrong types in the answers', async () => {
+    let mode = 0;
+    const { client } = await start(() => {
+      mode++;
+      if (mode === 1) return { status: 200, body: { result: { interfaces: [], extra: 1 } } };
+      if (mode === 2) return { status: 200, body: { result: { interface: 'wg0', peers: 'x' } } };
+      if (mode === 3) {
+        return { status: 200, body: { result: { ...added, presharedKey: 'x' } } };
+      }
+      return { status: 200, body: { result: { removed: false } } };
+    });
+    const bad = { code: 'upstream_error' };
+    await expect(client.listWireGuardInterfaces(actor, AGENT)).rejects.toMatchObject(bad);
+    await expect(client.listWireGuardPeers(actor, AGENT, 'wg0')).rejects.toMatchObject(bad);
+    await expect(
+      client.addWireGuardPeer(actor, AGENT, { interface: 'wg0', allowedIps: '10.8.0.2/32' }),
+    ).rejects.toMatchObject(bad);
+    await expect(client.removeWireGuardPeer(actor, AGENT, 'wg0', KEY, TOKEN)).rejects.toMatchObject(
+      bad,
+    );
+  });
+
+  it('add sends validated params and returns the secrets only to the caller', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: added } }));
+    const result = await client.addWireGuardPeer(actor, AGENT, {
+      interface: 'wg0',
+      allowedIps: '10.8.0.2/32,fd00::/64',
+      endpoint: 'vpn.example.com:51820',
+    });
+    expect(result.privateKey).toBe(PRIVATE);
+    expect(seen[0]?.body).toEqual({
+      user: 'user-6',
+      role: 'operator',
+      action: 'wireguard.peer.add',
+      target: AGENT,
+      params: {
+        interface: 'wg0',
+        allowedIps: '10.8.0.2/32,fd00::/64',
+        endpoint: 'vpn.example.com:51820',
+      },
+    });
+    // The data is intact (JSON for the caller), but formatting does not leak it.
+    expect(JSON.stringify(result)).toContain(PRIVATE);
+    for (const text of [String(result), `${String(result)}`, inspect(result, { depth: 5 })]) {
+      expect(text).not.toContain(PRIVATE);
+    }
+  });
+
+  it('add failures carry a fixed text without any result content', async () => {
+    const { client } = await start(() => ({ status: 200, body: { result: { ...added, x: 1 } } }));
+    const error = await client
+      .addWireGuardPeer(actor, AGENT, { interface: 'wg0', allowedIps: '10.8.0.2/32' })
+      .catch((e: unknown) => e as Error);
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    expect(JSON.stringify([(error as Error).message, error])).not.toContain(PRIVATE);
+  });
+
+  it('remove: token request and action carry identical params; the token only goes to the action', async () => {
+    const { client, seen } = await start(({ path }) =>
+      path === 'POST /confirmations'
+        ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+        : { status: 200, body: { result: { removed: true } } },
+    );
+    const { token } = await client.requestWireGuardPeerRemoveConfirmation(actor, AGENT, 'wg0', KEY);
+    expect(await client.removeWireGuardPeer(actor, AGENT, 'wg0', KEY, token)).toEqual({
+      removed: true,
+    });
+    expect(seen.map((s) => s.path)).toEqual(['POST /confirmations', 'POST /actions']);
+    expect(seen[0]?.body).toEqual({
+      user: 'user-6',
+      role: 'operator',
+      action: 'wireguard.peer.remove',
+      target: AGENT,
+      params: { interface: 'wg0', publicKey: KEY },
+    });
+    expect(seen[1]?.body).toMatchObject({
+      action: 'wireguard.peer.remove',
+      target: AGENT,
+      params: seen[0]?.body.params,
+      confirmationToken: TOKEN,
+    });
+  });
+
+  it('checks params before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: added } }));
+    const invalid = { code: 'invalid_params' };
+    await expect(client.listWireGuardPeers(actor, AGENT, '../x')).rejects.toMatchObject(invalid);
+    await expect(client.listWireGuardPeers(actor, 'a/b', 'wg0')).rejects.toMatchObject(invalid);
+    await expect(
+      client.addWireGuardPeer(actor, AGENT, { interface: 'wg0', allowedIps: '0.0.0.0/0' }),
+    ).rejects.toMatchObject(invalid);
+    await expect(
+      client.addWireGuardPeer(actor, AGENT, {
+        interface: 'wg0',
+        allowedIps: '10.8.0.2/32',
+        endpoint: 'host:0',
+      }),
+    ).rejects.toMatchObject(invalid);
+    await expect(
+      client.requestWireGuardPeerRemoveConfirmation(actor, AGENT, 'wg0', 'short'),
+    ).rejects.toMatchObject(invalid);
+    await expect(client.removeWireGuardPeer(actor, AGENT, 'wg0', KEY, '')).rejects.toMatchObject(
+      invalid,
+    );
+    expect(seen).toEqual([]);
   });
 });

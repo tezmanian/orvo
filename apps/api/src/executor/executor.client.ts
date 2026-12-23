@@ -10,9 +10,14 @@ import {
   K8S_MAX_NAME_LENGTH,
   K8S_MAX_REPLICAS,
   K8S_MIN_REPLICAS,
+  hostPattern,
+  isWireGuardEndpoint,
+  isWireGuardInterface,
+  isWireGuardKey,
   k8sClusterPattern,
   k8sNamePattern,
   k8sNamespacePattern,
+  parseWireGuardAllowedIps,
 } from '../plugins/rpc/protocol.js';
 
 const REQUEST_TIMEOUT_MS = 5000;
@@ -548,6 +553,90 @@ function k8sWorkloadParams(namespace: string, kind: string, name: string, replic
     ...(replicas !== undefined ? { replicas: checkedReplicas(replicas) } : {}),
   };
 }
+const wireguardInterfaceListSchema = z
+  .object({
+    interfaces: nullableList(
+      z
+        .object({
+          name: z.string(),
+          publicKey: z.string(),
+          listenPort: z.number(),
+          fwmark: z.number(),
+          peerCount: z.number(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+const wireguardPeerListSchema = z
+  .object({
+    interface: z.string(),
+    peers: nullableList(
+      z
+        .object({
+          publicKey: z.string(),
+          endpoint: z.string(),
+          allowedIps: nullableList(z.string()),
+          latestHandshake: z.number(),
+          transferRx: z.number(),
+          transferTx: z.number(),
+          persistentKeepalive: z.number(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+/** Result of `wireguard.peer.add`; `privateKey` and `config` are secrets. */
+const wireguardPeerAddedSchema = z
+  .object({
+    interface: z.string(),
+    publicKey: z.string(),
+    allowedIps: nullableList(z.string()),
+    privateKey: z.string().min(1),
+    config: z.string().min(1),
+  })
+  .strict();
+
+const wireguardPeerRemovedSchema = z.object({ removed: z.literal(true) }).strict();
+
+export type WireGuardInterfaceList = z.infer<typeof wireguardInterfaceListSchema>;
+export type WireGuardPeerList = z.infer<typeof wireguardPeerListSchema>;
+export type WireGuardPeerAdded = z.infer<typeof wireguardPeerAddedSchema>;
+export type WireGuardPeerRemoved = z.infer<typeof wireguardPeerRemovedSchema>;
+
+function checkedAgentId(agentId: string): string {
+  if (!hostPattern.test(agentId)) throw new ExecutorActionError('invalid_params');
+  return agentId;
+}
+
+function checkedInterface(iface: string): string {
+  if (!isWireGuardInterface(iface)) throw new ExecutorActionError('invalid_params');
+  return iface;
+}
+
+/**
+ * The params of a peer removal. Token request and action both go through this,
+ * so the executor hashes identical params (ADR 0009).
+ */
+function wireguardRemoveParams(iface: string, publicKey: string) {
+  if (!isWireGuardKey(publicKey)) throw new ExecutorActionError('invalid_params');
+  return { interface: checkedInterface(iface), publicKey };
+}
+
+/**
+ * Keeps a secret-bearing result out of accidental string formatting and
+ * `util.inspect` / `console.log` output. The properties are not enumerable, so
+ * the data itself (JSON, equality) is unchanged and still reaches the caller.
+ */
+function protectSecretResult<T extends object>(value: T): T {
+  const redact = { value: () => '[redacted secret result]', enumerable: false };
+  Object.defineProperty(value, 'toString', redact);
+  Object.defineProperty(value, Symbol.for('nodejs.util.inspect.custom'), redact);
+  return value;
+}
+
 /** Time to connect and receive the response headers of a stream; there is no overall timeout (the executor ends streams after 5 minutes). */
 const STREAM_CONNECT_TIMEOUT_MS = 10_000;
 /** Longest NDJSON line the client buffers (the executor splits log lines at 64 KiB). */
@@ -1229,6 +1318,100 @@ export class ExecutorClient implements OnModuleDestroy {
       confirmationToken,
     );
     return parseResult(k8sScaleResultSchema, result);
+  }
+
+  /** `wireguard.interface.list`; the target is the agent id, `iface` narrows the query. */
+  async listWireGuardInterfaces(
+    actor: ExecutorActor,
+    agentId: string,
+    iface?: string,
+  ): Promise<WireGuardInterfaceList> {
+    const result = await this.runAction(
+      actor,
+      'wireguard.interface.list',
+      checkedAgentId(agentId),
+      iface === undefined ? undefined : { interface: checkedInterface(iface) },
+    );
+    return parseResult(wireguardInterfaceListSchema, result);
+  }
+
+  /** `wireguard.peer.list`; public keys and counters only, never a private or preshared key. */
+  async listWireGuardPeers(
+    actor: ExecutorActor,
+    agentId: string,
+    iface: string,
+  ): Promise<WireGuardPeerList> {
+    const result = await this.runAction(
+      actor,
+      'wireguard.peer.list',
+      checkedAgentId(agentId),
+      { interface: checkedInterface(iface) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(wireguardPeerListSchema, result);
+  }
+
+  /**
+   * `wireguard.peer.add`. The result holds the one-time private key and client
+   * config: the client neither logs nor keeps it, and the returned object
+   * redacts itself in `toString` and `util.inspect` (see {@link protectSecretResult}).
+   */
+  async addWireGuardPeer(
+    actor: ExecutorActor,
+    agentId: string,
+    input: { interface: string; allowedIps: string; endpoint?: string },
+  ): Promise<WireGuardPeerAdded> {
+    const iface = checkedInterface(input.interface);
+    const allowed = parseWireGuardAllowedIps(input.allowedIps);
+    if (!allowed) throw new ExecutorActionError('invalid_params');
+    if (input.endpoint !== undefined && !isWireGuardEndpoint(input.endpoint)) {
+      throw new ExecutorActionError('invalid_params');
+    }
+    const result = await this.runAction(actor, 'wireguard.peer.add', checkedAgentId(agentId), {
+      interface: iface,
+      allowedIps: allowed.join(','),
+      ...(input.endpoint !== undefined ? { endpoint: input.endpoint } : {}),
+    });
+    return protectSecretResult(parseResult(wireguardPeerAddedSchema, result));
+  }
+
+  /**
+   * Token request for `wireguard.peer.remove`. The params come from the same
+   * function as the action's, so the executor's params digest matches (ADR 0009).
+   */
+  async requestWireGuardPeerRemoveConfirmation(
+    actor: ExecutorActor,
+    agentId: string,
+    iface: string,
+    publicKey: string,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: 'wireguard.peer.remove',
+      target: checkedAgentId(agentId),
+      params: wireguardRemoveParams(iface, publicKey),
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async removeWireGuardPeer(
+    actor: ExecutorActor,
+    agentId: string,
+    iface: string,
+    publicKey: string,
+    confirmationToken: string,
+  ): Promise<WireGuardPeerRemoved> {
+    if (!confirmationToken) throw new ExecutorActionError('invalid_params');
+    const result = await this.runAction(
+      actor,
+      'wireguard.peer.remove',
+      checkedAgentId(agentId),
+      wireguardRemoveParams(iface, publicKey),
+      confirmationToken,
+    );
+    return parseResult(wireguardPeerRemovedSchema, result);
   }
 
   /** Lists entry metadata (never secrets). */
