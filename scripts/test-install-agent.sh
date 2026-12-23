@@ -170,6 +170,72 @@ else
   fail "ADR 0013 keeps the 'Out of scope here' sentence"
 fi
 
+# (i) wireguard-tools: a missing wg only warns, a present one is silent
+p="$work/p-wg-missing"
+if run_install "$p" "$work/sums-ok" "$work/agent-ok" &&
+  grep -q 'warning: .*usr/bin/wg not found - install wireguard-tools' "$work/out"; then
+  pass "missing wg: warning, exit 0"
+else
+  fail "missing wg: warning, exit 0"; cat "$work/out" >&2
+fi
+p="$work/p-wg-present"
+mkdir -p "$p/usr/bin"
+printf '#!/bin/sh\nexit 0\n' >"$p/usr/bin/wg"
+chmod 0755 "$p/usr/bin/wg"
+if run_install "$p" "$work/sums-ok" "$work/agent-ok" && ! grep -q 'wireguard-tools' "$work/out"; then
+  pass "present wg: no warning"
+else
+  fail "present wg: no warning"; cat "$work/out" >&2
+fi
+
+# (j) without --enable-wireguard: no drop-in, unit unchanged, no capabilities
+p="$work/p-wg-off"
+if run_install "$p" "$work/sums-ok" "$work/agent-ok" &&
+  [ ! -e "$p/etc/systemd/system/orvo-agent.service.d" ] &&
+  grep -qx 'CapabilityBoundingSet=' "$p/etc/systemd/system/orvo-agent.service" &&
+  grep -qx 'RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX' "$p/etc/systemd/system/orvo-agent.service" &&
+  ! grep -q 'NET_ADMIN\|NETLINK' "$p/etc/systemd/system/orvo-agent.service" &&
+  ! grep -q wireguardInterfaces "$p/etc/orvo-agent/config.json"; then
+  pass "no --enable-wireguard: no drop-in, unit unchanged"
+else
+  fail "no --enable-wireguard: no drop-in, unit unchanged"; cat "$work/out" >&2
+fi
+cp "$p/etc/systemd/system/orvo-agent.service" "$work/unit-off"
+
+# (k) with --enable-wireguard: drop-in with exactly CAP_NET_ADMIN and AF_NETLINK
+p="$work/p-wg-on"
+if run_install "$p" "$work/sums-ok" "$work/agent-ok" --enable-wireguard --wg-interfaces wg0,wg-lan &&
+  d="$p/etc/systemd/system/orvo-agent.service.d/wireguard.conf" && [ -f "$d" ] &&
+  [ "$(grep -c . "$d")" -eq 4 ] &&
+  grep -qx '\[Service\]' "$d" &&
+  grep -qx 'AmbientCapabilities=CAP_NET_ADMIN' "$d" &&
+  grep -qx 'CapabilityBoundingSet=CAP_NET_ADMIN' "$d" &&
+  grep -qx 'RestrictAddressFamilies=AF_NETLINK' "$d" &&
+  cmp -s "$p/etc/systemd/system/orvo-agent.service" "$work/unit-off" &&
+  grep -q '"wireguardInterfaces": \["wg0", "wg-lan"\]' "$p/etc/orvo-agent/config.json"; then
+  pass "--enable-wireguard: drop-in grants only CAP_NET_ADMIN and AF_NETLINK"
+else
+  fail "--enable-wireguard: drop-in grants only CAP_NET_ADMIN and AF_NETLINK"; cat "$work/out" >&2
+fi
+
+# (l) invalid --wg-interfaces are rejected before anything changes
+for bad_if in 'wg/0' '-wg0' '..' '0123456789abcdef' 'wg 0' 'wg0,;id'; do
+  p="$work/p-wg-bad"
+  rm -rf -- "$p"
+  if ! run_install "$p" "$work/sums-ok" "$work/agent-ok" --enable-wireguard --wg-interfaces "$bad_if" &&
+    [ ! -e "$p" ] && grep -q 'invalid WireGuard interface name' "$work/out"; then
+    pass "invalid --wg-interfaces '$bad_if' rejected"
+  else
+    fail "invalid --wg-interfaces '$bad_if' rejected"; cat "$work/out" >&2
+  fi
+done
+p="$work/p-wg-noflag"
+if ! run_install "$p" "$work/sums-ok" "$work/agent-ok" --wg-interfaces wg0 && [ ! -e "$p" ]; then
+  pass "--wg-interfaces without --enable-wireguard rejected"
+else
+  fail "--wg-interfaces without --enable-wireguard rejected"
+fi
+
 if [ "$fails" -ne 0 ]; then
   echo "test-install-agent: $fails test(s) failed" >&2
   exit 1

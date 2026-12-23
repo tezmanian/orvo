@@ -18,6 +18,10 @@ Usage: install-agent.sh --executor URL --ca-file FILE [options]
   --ca-file FILE    executor CA certificate (PEM, public; required to enrol)
   --token-file FILE enrolment token file (mode 0600); default: read stdin
   --units LIST      comma-separated systemd units the agent may query
+  --enable-wireguard  allow the wireguard.* read actions: writes a systemd drop-in
+                    that grants only CAP_NET_ADMIN and AF_NETLINK (needs wireguard-tools)
+  --wg-interfaces LIST  comma-separated WireGuard interfaces the agent may query
+                    (only with --enable-wireguard; default: any valid name)
   --base-url URL    https URL that serves the binary and SHA256SUMS
   --version V       release version, appended to --base-url as /V
   --binary FILE     local binary instead of a download (offline install)
@@ -34,13 +38,14 @@ die() {
 }
 
 executor="" ca_file="" token_file="" units="" base_url="" version=""
-binary="" sums="" dry_run=0 prefix=""
+binary="" sums="" dry_run=0 prefix="" enable_wg=0 wg_ifaces=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --token | --token=*) die "the token must not be passed as an argument; use --token-file or stdin" ;;
     --help | -h) usage ;;
     --dry-run) dry_run=1; shift; continue ;;
+    --enable-wireguard) enable_wg=1; shift; continue ;;
   esac
   [ $# -ge 2 ] || die "option $1 needs a value"
   case "$1" in
@@ -48,6 +53,7 @@ while [ $# -gt 0 ]; do
     --ca-file) ca_file="$2" ;;
     --token-file) token_file="$2" ;;
     --units) units="$2" ;;
+    --wg-interfaces) wg_ifaces="$2" ;;
     --base-url) base_url="$2" ;;
     --version) version="$2" ;;
     --binary) binary="$2" ;;
@@ -85,6 +91,18 @@ for u in "${unit_list[@]+"${unit_list[@]}"}"; do
   [[ "$u" =~ $unit_re ]] && [[ "$u" != -* ]] || die "invalid unit name: $u"
 done
 
+if [ -n "$wg_ifaces" ]; then
+  [ "$enable_wg" -eq 1 ] || die "--wg-interfaces needs --enable-wireguard"
+  IFS=',' read -r -a wg_list <<<"$wg_ifaces"
+else
+  wg_list=()
+fi
+# Linux interface names: 1..15 bytes, no leading dash, not . or ..
+wg_re='^[A-Za-z0-9_=+.-]{1,15}$'
+for w in "${wg_list[@]+"${wg_list[@]}"}"; do
+  [[ "$w" =~ $wg_re ]] && [[ "$w" != -* ]] && [ "$w" != . ] && [ "$w" != .. ] || die "invalid WireGuard interface name: $w"
+done
+
 case "$(uname -m)" in
   x86_64 | amd64) arch="amd64" ;;
   aarch64 | arm64) arch="arm64" ;;
@@ -98,6 +116,9 @@ conf_dir="$prefix/etc/orvo-agent"
 conf_path="$conf_dir/config.json"
 state_dir="$prefix/var/lib/orvo-agent"
 unit_path="$prefix/etc/systemd/system/orvo-agent.service"
+dropin_dir="$prefix/etc/systemd/system/orvo-agent.service.d"
+dropin_path="$dropin_dir/wireguard.conf"
+wg_path="$prefix/usr/bin/wg"
 svc_user="orvo-agent"
 
 if [ -n "$token_file" ]; then
@@ -145,8 +166,16 @@ if ! (cd "$tmp" && sha256sum -c --status entry); then
 fi
 echo "install-agent: checksum of $name verified" >&2
 
+# wireguard-tools is optional: only the wireguard.* actions need it.
+if [ ! -x "$wg_path" ]; then
+  echo "install-agent: warning: $wg_path not found - install wireguard-tools to use the wireguard.* actions (the agent works without it)" >&2
+fi
+
 if [ "$dry_run" -eq 1 ]; then
   echo "install-agent: dry run - would install $bin_path, $conf_path, $unit_path and enrol" >&2
+  if [ "$enable_wg" -eq 1 ]; then
+    echo "install-agent: dry run - would also write $dropin_path (CAP_NET_ADMIN, AF_NETLINK)" >&2
+  fi
   exit 0
 fi
 
@@ -191,8 +220,14 @@ json_units=""
 for u in "${unit_list[@]+"${unit_list[@]}"}"; do
   json_units="${json_units:+$json_units, }\"$u\""
 done
-printf '{\n  "executor": "%s",\n  "stateDir": "/var/lib/orvo-agent",\n  "units": [%s]\n}\n' \
-  "$executor" "$json_units" >"$tmp/config.json"
+json_wg=""
+for w in "${wg_list[@]+"${wg_list[@]}"}"; do
+  json_wg="${json_wg:+$json_wg, }\"$w\""
+done
+wg_line=""
+[ -z "$json_wg" ] || wg_line="$(printf ',\n  "wireguardInterfaces": [%s]' "$json_wg")"
+printf '{\n  "executor": "%s",\n  "stateDir": "/var/lib/orvo-agent",\n  "units": [%s]%s\n}\n' \
+  "$executor" "$json_units" "$wg_line" >"$tmp/config.json"
 install -m 0640 "${own_conf[@]+"${own_conf[@]}"}" "$tmp/config.json" "$conf_path"
 if [ -n "$ca_file" ]; then
   install -m 0644 "${own_dir[@]+"${own_dir[@]}"}" "$ca_file" "$conf_dir/ca.crt"
@@ -237,6 +272,22 @@ SystemCallArchitectures=native
 WantedBy=multi-user.target
 UNIT
 install -m 0644 "${own_dir[@]+"${own_dir[@]}"}" "$tmp/orvo-agent.service" "$unit_path"
+
+# WireGuard drop-in: a deliberate, narrow exception to the empty capability set
+# (docs/decisions/0013). `wg show` needs CAP_NET_ADMIN and netlink sockets.
+# Without --enable-wireguard the main unit is all there is.
+if [ "$enable_wg" -eq 1 ]; then
+  cat >"$tmp/wireguard.conf" <<'DROPIN'
+[Service]
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_NETLINK
+DROPIN
+  install -d -m 0755 "${own_dir[@]+"${own_dir[@]}"}" "$dropin_dir"
+  install -m 0644 "${own_dir[@]+"${own_dir[@]}"}" "$tmp/wireguard.conf" "$dropin_path"
+elif [ -e "$dropin_path" ]; then
+  echo "install-agent: note: $dropin_path exists and still applies; remove it to drop the WireGuard capability" >&2
+fi
 
 [ -z "$systemctl_cmd" ] || "$systemctl_cmd" daemon-reload
 
