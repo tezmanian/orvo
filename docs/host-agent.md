@@ -2,8 +2,9 @@
 
 The host agent is a small Go program that runs on a host as a systemd service.
 It enrols once with a one-time token, then connects to the executor itself
-(mutual TLS, pull) and runs two fixed actions: `host.system.info` and
-`host.service.status` for an allowlist of systemd units. There is no generic
+(mutual TLS, pull) and runs a small set of fixed actions: `host.system.info` and
+`host.service.status` for an allowlist of systemd units, plus the read-only
+`wireguard.interface.list` and `wireguard.peer.list`. There is no generic
 shell or command action. See [ADR 0013](decisions/0013-host-agent.md).
 
 ## Security model
@@ -93,6 +94,39 @@ second channel (for example the release notes, or a build you did yourself with
 - **Uninstall:** `systemctl disable --now orvo-agent`, remove the unit,
   `/usr/local/bin/orvo-agent`, `/etc/orvo-agent`, `/var/lib/orvo-agent` and the
   user `orvo-agent`; revoke the agent in Orvo.
+
+## WireGuard (optional, read-only)
+
+`wireguard.interface.list` and `wireguard.peer.list` read
+`/usr/bin/wg show <interface> dump` and return fixed, validated fields only.
+They need the package `wireguard-tools` (`/usr/bin/wg`). The installer prints a
+warning if `/usr/bin/wg` is missing; this does not stop the installation, the
+other actions work without it.
+
+- `wireguard.interface.list`: optional `interface`; without it every interface
+  in `wireguardInterfaces` is queried. Result per interface: `name`,
+  `publicKey`, `listenPort`, `fwmark` (0 = off), `peerCount`.
+- `wireguard.peer.list`: `interface` (required). Result: `interface` and
+  `peers`, each with `publicKey`, `endpoint` (empty = unknown), `allowedIps`,
+  `latestHandshake` (unix seconds, 0 = never), `transferRx`, `transferTx`,
+  `persistentKeepalive` (seconds, 0 = off).
+- Private and preshared keys are read by `wg` but skipped by the parser; they
+  are never returned, logged or put into error messages.
+- The interface name must follow the Linux rules (1 to 15 characters of
+  `A-Za-z0-9_=+.-`, no leading `-`, not `.` or `..`). `wireguardInterfaces` in
+  the configuration is an optional allowlist; empty means any valid name.
+
+`wg show` needs `CAP_NET_ADMIN` and netlink sockets, which the main unit does
+not grant (empty `CapabilityBoundingSet`). Run the installer with
+`--enable-wireguard` (optionally `--wg-interfaces wg0,wg1`) to write the drop-in
+`/etc/systemd/system/orvo-agent.service.d/wireguard.conf` with exactly
+`AmbientCapabilities=CAP_NET_ADMIN`, `CapabilityBoundingSet=CAP_NET_ADMIN` and
+`RestrictAddressFamilies=AF_NETLINK`. This is a deliberate, narrow exception to
+the hardening of [ADR 0013](decisions/0013-host-agent.md): the agent process
+then holds `CAP_NET_ADMIN`, which is why it never writes anything with it and
+the only process it can start is the fixed `wg show <iface> dump`. Without the
+flag the unit stays exactly as described below; remove the drop-in and run
+`systemctl daemon-reload && systemctl restart orvo-agent` to undo it.
 
 ## Hardening of the unit
 

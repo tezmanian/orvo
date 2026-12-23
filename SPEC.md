@@ -192,6 +192,9 @@ These rules apply to every feature and every plugin:
 - **Host agent**: small Go program on a host for things that have no API, e.g.
   WireGuard configuration. It connects to the executor itself (mTLS, pull),
   is enrolled with a one-time token and only runs fixed actions (ADR 0013).
+  Read-only WireGuard queries `wireguard.interface.list` and `wireguard.peer.list`
+  return parsed, validated fields only; private and preshared keys never leave
+  the agent.
   Admins create enrolment tokens, see enrolled agents and revoke them under
   Settings > Agents (admins only, revoking needs a confirmation).
   Lives in `services/agent`; installation: [docs/host-agent.md](docs/host-agent.md).
