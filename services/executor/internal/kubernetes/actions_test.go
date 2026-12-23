@@ -192,7 +192,7 @@ func TestNamespaceNameLimits(t *testing.T) {
 func TestRolesAndRegistration(t *testing.T) {
 	e := setup(t)
 	names := e.reg.Names()
-	want := []string{ActionNamespaceList, ActionPodList, ActionPodLogs, ActionWorkloadList, ActionWorkloadRestart, ActionWorkloadScale}
+	want := []string{ActionClusterList, ActionNamespaceList,ActionPodList, ActionPodLogs, ActionWorkloadList, ActionWorkloadRestart, ActionWorkloadScale}
 	var got []string
 	for _, n := range names {
 		if strings.HasPrefix(n, "k8s.") {
@@ -223,6 +223,84 @@ func TestRolesAndRegistration(t *testing.T) {
 	_, err := e.d.Execute(context.Background(), action.Envelope{User: "u", Role: "nobody", Action: ActionNamespaceList, Target: "lab"})
 	if err == nil {
 		t.Fatal("unknown role must be denied")
+	}
+}
+
+func TestClusterList(t *testing.T) {
+	e := setup(t)
+	res, err := e.run(ActionClusterList, ClusterListTarget, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(mustJSON(t, res))
+	if raw != `{"clusters":[{"name":"bad"},{"name":"gone"},{"name":"lab"},{"name":"typed"}]}` {
+		t.Fatalf("got %s", raw)
+	}
+	// No credential reference, server URL, CA data or token.
+	for _, s := range []string{"credentialRef", "good", "wrongtype", "broken", "missing", e.f.srv.URL, "https://", "certificate", secretToken, "timeout"} {
+		if strings.Contains(raw, s) {
+			t.Errorf("output contains %q: %s", s, raw)
+		}
+	}
+	// No connection to any cluster.
+	if got := e.f.requests(); len(got) != 0 {
+		t.Fatalf("cluster list reached the cluster: %+v", got)
+	}
+	if !strings.Contains(e.logs.String(), `"action":"`+ActionClusterList+`"`) || !strings.Contains(e.logs.String(), `"outcome":"ok"`) {
+		t.Fatalf("no audit entry: %s", e.logs.String())
+	}
+}
+
+func TestClusterListCounts(t *testing.T) {
+	cases := []struct {
+		name     string
+		clusters []Cluster
+		want     string
+	}{
+		{"none", nil, `{"clusters":[]}`},
+		{"one", []Cluster{{Name: "a", CredentialRef: "secret-ref"}}, `{"clusters":[{"name":"a"}]}`},
+		{"unsorted", []Cluster{{Name: "zeta", CredentialRef: "r1"}, {Name: "alpha", CredentialRef: "r2"}, {Name: "mid", CredentialRef: "r3"}},
+			`{"clusters":[{"name":"alpha"},{"name":"mid"},{"name":"zeta"}]}`},
+	}
+	for _, tc := range cases {
+		reg := action.NewRegistry()
+		if err := Register(reg, tc.clusters, &stubCreds{}); err != nil {
+			t.Fatal(err)
+		}
+		d := action.NewDispatcher(reg, confirm.New(), audit.New(slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))))
+		res, err := d.Execute(context.Background(), action.Envelope{User: "u", Role: "viewer", Action: ActionClusterList, Target: ClusterListTarget})
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got := string(mustJSON(t, res)); got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestClusterListTargetAndRoles(t *testing.T) {
+	e := setup(t)
+	if clusterNameRE.MatchString(ClusterListTarget) {
+		t.Errorf("%q must not be a valid cluster name", ClusterListTarget)
+	}
+	for _, target := range []string{"lab", "other"} {
+		_, err := e.run(ActionClusterList, target, "")
+		if action.CodeOf(err) != action.CodeInvalidRequest {
+			t.Errorf("target %q: err = %v, want invalid_request", target, err)
+		}
+	}
+	for _, role := range []string{"viewer", "operator", "admin"} {
+		_, err := e.runAs(role, ActionClusterList, ClusterListTarget, "", "")
+		if err != nil {
+			t.Errorf("role %s: %v", role, err)
+		}
+	}
+	_, err := e.runAs("nobody", ActionClusterList, ClusterListTarget, "", "")
+	if err == nil {
+		t.Fatal("unknown role must be denied")
+	}
+	if got := e.f.requests(); len(got) != 0 {
+		t.Fatalf("reached the cluster: %+v", got)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"sort"
 
 	"github.com/tezmanian/orvo/services/executor/internal/action"
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
@@ -12,6 +13,7 @@ import (
 
 // Action names.
 const (
+	ActionClusterList     = "k8s.cluster.list"
 	ActionNamespaceList   = "k8s.namespace.list"
 	ActionWorkloadList    = "k8s.workload.list"
 	ActionPodList         = "k8s.pod.list"
@@ -19,6 +21,11 @@ const (
 	ActionWorkloadRestart = "k8s.workload.restart"
 	ActionWorkloadScale   = "k8s.workload.scale"
 )
+
+// ClusterListTarget is the fixed placeholder target of k8s.cluster.list. The
+// envelope requires a target, but the action is not bound to a cluster. It
+// starts with an underscore, so it can never be a valid cluster name.
+const ClusterListTarget = "_clusters"
 
 // Workload kinds accepted by the workload actions.
 const (
@@ -64,6 +71,26 @@ func Register(reg *action.Registry, clusters []Cluster, creds Credentials) error
 	nsField := action.Field{Name: "namespace", Type: action.String, Required: true, MinLen: 1, MaxLen: 63, Pattern: namespaceRE}
 	nameField := action.Field{Name: "name", Type: action.String, Required: true, MinLen: 1, MaxLen: maxNameLen, Pattern: nameRE}
 	specs := []action.Spec{
+		{
+			// Names only: no client is opened and no credential is read.
+			Name:    ActionClusterList,
+			MinRole: action.RoleViewer,
+			Handler: func(_ context.Context, call action.Call) (any, error) {
+				if call.Target != ClusterListTarget {
+					return nil, &action.Error{Code: action.CodeInvalidRequest, Message: "invalid target", Reason: "k8s.cluster.list needs the placeholder target"}
+				}
+				names := make([]string, 0, len(byName))
+				for name := range byName {
+					names = append(names, name)
+				}
+				sort.Strings(names)
+				out := ClusterList{Clusters: make([]ClusterEntry, 0, len(names))}
+				for _, n := range names {
+					out.Clusters = append(out.Clusters, ClusterEntry{Name: n})
+				}
+				return out, nil
+			},
+		},
 		{
 			Name:    ActionNamespaceList,
 			MinRole: action.RoleViewer,

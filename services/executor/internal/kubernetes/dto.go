@@ -7,6 +7,17 @@ import (
 
 const maxStringLen = 253
 
+// ClusterEntry is one entry of k8s.cluster.list. It deliberately has only the
+// name: never credentialRef, server URL, CA data or timeouts.
+type ClusterEntry struct {
+	Name string `json:"name"`
+}
+
+// ClusterList is the result of k8s.cluster.list, sorted by name.
+type ClusterList struct {
+	Clusters []ClusterEntry `json:"clusters"`
+}
+
 // NamespaceSummary is one entry of k8s.namespace.list.
 type NamespaceSummary struct {
 	Name      string `json:"name"`
