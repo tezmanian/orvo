@@ -1013,7 +1013,7 @@ plugins. Package: `services/executor/internal/unifi` (standard library only).
 `unifi.site`, `unifi.device`, `unifi.client` (category `network`, source label
 `UniFi`, no navigation), three table views, the destructive `restart` action
 for devices and the permissions `resources.read`, `resources.write`,
-`executor.invoke`. The process (`dist/index.js`) speaks protocol 2 over stdio
+`executor.invoke`. The process (`dist/index.js`) speaks protocol 3 over stdio
 (handshake, health, shutdown, `plugin.invoke`); `src/handlers.ts` maps
 `site.list`, `device.list`, `client.list` and `restart` to the four executor
 actions via `core.executor.invoke`, with host and site taken from the
@@ -1246,14 +1246,14 @@ calls are described in the next section.
   characters is ever logged. Every child stream has an `error` handler.
 - **Protocol** (`rpc/protocol.ts`, `rpc/transport.ts`): JSON-RPC 2.0, one message
   per line. Methods the core calls: `core.handshake`, `core.health`,
-  `core.shutdown`, `plugin.invoke`; the only method a plugin may call is
+  `core.shutdown`, `plugin.invoke`, `plugin.resources.list` (protocol 3); the only method a plugin may call is
   `core.executor.invoke` (see below). Nothing else exists (no command or HTTP
   method), everything else from the plugin gets `-32601`. Messages are limited to 64 KiB (enforced while
   buffering) and validated with zod; oversized, non-JSON or schema-violating
   input closes the connection and counts as a failure. Requests time out via
   the injected scheduler.
 - **Handshake**: first exchange; the plugin must answer with the same protocol
-  version (`2`), a supported `manifestVersion` (current and current - 1) equal to
+  version (`3`), a supported `manifestVersion` (current and current - 1) equal to
   its manifest, and its plugin id. Anything else fails the start.
 - **Supervision** (`PluginSupervisorService`): spawn, handshake, health polling
   (every 10 s, 5 s timeout, two consecutive misses cause a restart), restart
@@ -1356,6 +1356,29 @@ this section specifies the two protocol methods added in protocol version 2
   and still includes `executor.invoke` for plugins that requested it (403
   `permission_denied`) -> `plugin.invoke` (503 `plugin_unavailable`, 502
   `plugin_error`, 504 `plugin_timeout`; 30 s). Plugin text is never passed on.
+- **`plugin.resources.list`** (core -> plugin, protocol 3, `ResourceListService`):
+  `{ invokeId, kind, filter? }` (filter: closed object with `host` and `all`) ->
+  `{ items: [{ id, ...scalar fields }] }`, at most 32 KiB and 500 items, 15 s
+  timeout. Provider: the running, enabled plugin that declares the kind under
+  `resources`, holds `resources.read` and has a table view for it
+  (`CapabilityRegistryService.providerFor`); none means an empty list. The
+  answer is validated against the table's column fields (+ `id`; unknown keys,
+  non-scalar values and values over 500 characters are rejected, 502
+  `plugin_error`; 503/504 as for `plugin.invoke`); plugin text is never passed
+  on and reads are not audited. The call runs in a **read-only broker context**:
+  `core.executor.invoke` accepts only the enumerated actions of
+  `READ_ONLY_EXECUTOR_ACTIONS` (the `*.list` actions and `proxmox.cluster.status`),
+  every other action is `permission_denied` without audit side effects or tokens,
+  and the context ends with the list call.
+- **Generic log route**: `GET /api/resources/:kind/:id/logs`
+  (`ResourceLogsController`) uses a fixed core table kind -> executor stream
+  action (`docker.container` -> `docker.container.logs`, with the parser of the
+  `<host>:<container>` id); a new kind needs its own entry. The gate (kind in the
+  table, running enabled plugin with `container.logs`, else 404) runs before the
+  shared `LogStreamLimiter` (`streams/`, module singleton, also used by the
+  legacy `/api/docker` log route). Pump logic (`streams/log-pump.ts`), heartbeat
+  and 5-minute limit are shared; audit entries `plugin.resource_logs_start` and
+  `plugin.resource_logs_end` carry counts, duration and reason, never log lines.
 - **`plugin.invoke`** (core -> plugin): `{ invokeId, action, resourceKind,
 resourceId, input }` -> `{ data? }` (result at most 32 KiB). `invokeId` is the
   correlation id of this user call.
@@ -1592,7 +1615,7 @@ log, Docker summary.
 ## Docker plugin
 
 `plugins/docker` (`@orvo/plugin-docker`, ADR 0003) is the first first-party plugin. It holds no
-credentials and only talks to the core over stdio JSON-RPC (protocol v2).
+credentials and only talks to the core over stdio JSON-RPC (protocol v3).
 
 - **Manifest** (`manifest.json`, the file the catalog reads): resources `docker.host` (category
   `host`) and `docker.container` (category `workload`), both with source label `Docker`, so they
