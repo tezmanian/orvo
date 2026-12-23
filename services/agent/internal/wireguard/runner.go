@@ -1,8 +1,10 @@
-// Package wireguard implements the read-only WireGuard actions of the agent.
+// Package wireguard implements the WireGuard actions of the agent.
 //
-// The only process it starts is "/usr/bin/wg show <iface> dump" (no shell, no
-// PATH lookup). The dump contains private and preshared keys; the parser
-// skips those fields by position and never copies them anywhere.
+// It starts exactly three argument forms of "/usr/bin/wg" (no shell, no PATH
+// lookup): "show <iface> dump", "set <iface> peer <pubkey> allowed-ips <cidrs>"
+// and "set <iface> peer <pubkey> remove". The dump contains private and
+// preshared keys; the parser skips those fields by position and never copies
+// them anywhere. No argument form carries a private or preshared key.
 package wireguard
 
 import (
@@ -11,6 +13,7 @@ import (
 	"errors"
 	"io"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/tezmanian/orvo/services/agent/internal/config"
@@ -24,7 +27,7 @@ const maxOutputBytes = 256 << 10
 
 const runnerTimeout = 5 * time.Second
 
-// Runner runs the one fixed wg query and returns its stdout. The production
+// Runner runs one of the fixed wg argument forms and returns its stdout. The production
 // implementation is WgRunner; tests use a fake.
 type Runner interface {
 	Run(ctx context.Context, args []string) ([]byte, error)
@@ -35,15 +38,42 @@ func Args(iface string) []string {
 	return []string{"show", iface, "dump"}
 }
 
+// SetArgs is the argument list of "wg set <iface> peer <pubkey> allowed-ips
+// <cidrs>". The caller must have validated all values.
+func SetArgs(iface, pub string, cidrs []string) []string {
+	return []string{"set", iface, "peer", pub, "allowed-ips", strings.Join(cidrs, ",")}
+}
+
+// RemoveArgs is the argument list of "wg set <iface> peer <pubkey> remove".
+func RemoveArgs(iface, pub string) []string {
+	return []string{"set", iface, "peer", pub, "remove"}
+}
+
+// argsAreFixed accepts exactly the three argument forms and re-validates
+// every value, so a bug elsewhere cannot start a process with other input.
 func argsAreFixed(args []string) bool {
-	return len(args) == 3 && args[0] == "show" && args[2] == "dump" && validName(args[1])
+	switch len(args) {
+	case 3:
+		return args[0] == "show" && args[2] == "dump" && validName(args[1])
+	case 5:
+		return args[0] == "set" && validName(args[1]) && args[2] == "peer" &&
+			ValidPublicKey(args[3]) && args[4] == "remove"
+	case 6:
+		if args[0] != "set" || !validName(args[1]) || args[2] != "peer" ||
+			!ValidPublicKey(args[3]) || args[4] != "allowed-ips" {
+			return false
+		}
+		_, err := ParseAllowedIPs(strings.Split(args[5], ","))
+		return err == nil
+	}
+	return false
 }
 
 // WgRunner starts /usr/bin/wg directly with an almost empty environment, a
 // timeout and a bounded output. stderr is discarded.
 type WgRunner struct{}
 
-// Run executes "wg show <iface> dump" and returns stdout.
+// Run executes one of the fixed wg forms and returns stdout.
 func (WgRunner) Run(ctx context.Context, args []string) ([]byte, error) {
 	if !argsAreFixed(args) {
 		return nil, errors.New("refusing unexpected wg arguments")
