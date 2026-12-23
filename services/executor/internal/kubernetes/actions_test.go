@@ -192,7 +192,7 @@ func TestNamespaceNameLimits(t *testing.T) {
 func TestRolesAndRegistration(t *testing.T) {
 	e := setup(t)
 	names := e.reg.Names()
-	want := []string{ActionClusterList, ActionNamespaceList,ActionPodList, ActionPodLogs, ActionWorkloadList, ActionWorkloadRestart, ActionWorkloadScale}
+	want := []string{ActionClusterList, ActionNamespaceList, ActionPodList, ActionPodLogs, ActionWorkloadList, ActionWorkloadRestart, ActionWorkloadScale}
 	var got []string
 	for _, n := range names {
 		if strings.HasPrefix(n, "k8s.") {
