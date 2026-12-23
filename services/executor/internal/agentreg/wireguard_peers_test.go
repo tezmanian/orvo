@@ -78,6 +78,29 @@ func TestWireGuardPeerParameterChecks(t *testing.T) {
 	}
 }
 
+// The schema lets ".." through; validIfname in the handler must reject it
+// even with a valid, bound confirmation token (the dispatcher checks the
+// token before the handler runs, so the case needs its own test).
+func TestWireGuardPeerRemoveRejectsDotDotInterface(t *testing.T) {
+	e := newEnv(t)
+	k := wgTestKey(2)
+	for _, iface := range []string{"..", ".", "all"} {
+		params := `{"interface":"` + iface + `","publicKey":"` + k + `"}`
+		req, _ := json.Marshal(map[string]any{"user": "alice", "role": "admin", "action": ActionWireGuardPeerRemove, "target": e.agent, "params": json.RawMessage(params)})
+		c, err := e.disp.HandleConfirmation(context.Background(), strings.NewReader(string(req)))
+		if err != nil {
+			t.Fatalf("%q: confirmation: %v", iface, err)
+		}
+		_, err = e.disp.Execute(context.Background(), action.Envelope{
+			User: "alice", Role: "admin", Action: ActionWireGuardPeerRemove, Target: e.agent,
+			Params: json.RawMessage(params), ConfirmationToken: c.Token,
+		})
+		if action.CodeOf(err) != action.CodeInvalidParams {
+			t.Errorf("%q: code = %s", iface, action.CodeOf(err))
+		}
+	}
+}
+
 func TestWireGuardPeerAddEndToEnd(t *testing.T) {
 	e := newEnv(t)
 	fakeAgent(t, e.c, e.base, peerAddAnswer)
