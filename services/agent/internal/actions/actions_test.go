@@ -233,9 +233,9 @@ func TestNewRejectsInvalidAllowlist(t *testing.T) {
 	}
 }
 
-func TestRegistryHasExactlyTwoActions(t *testing.T) {
+func TestRegistryHasTheFixedActions(t *testing.T) {
 	reg := newRegistry(t, &fakeRunner{})
-	want := []string{"host.service.status", "host.system.info"}
+	want := []string{"host.service.status", "host.system.info", "wireguard.interface.list", "wireguard.peer.list"}
 	if got := reg.Names(); !reflect.DeepEqual(got, want) {
 		t.Errorf("names %v", got)
 	}

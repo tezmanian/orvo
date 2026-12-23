@@ -28,7 +28,7 @@ reasoning are in [docs/decisions](docs/decisions).
 | `packages/plugin-sdk` | TypeScript        | Plugin manifest v1 (zod + JSON Schema) shared by API and plugins.                      |
 | `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). `plugins/docker`, `unifi`, `proxmox` exist. |
 | `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs.             |
-| `services/agent`      | Go (stdlib only)  | Host agent: enrols once, then runs two fixed host actions for the executor.            |
+| `services/agent`      | Go (stdlib only)  | Host agent: enrols once, then runs fixed host actions for the executor.                |
 
 ### Web app shell
 
@@ -262,7 +262,8 @@ request, like ADR 0008), marks the agent revoked and ends its waiting polls and
 open jobs. A missing or defective list denies everything.
 
 **Actions.** `agents.token.create`, `agents.agent.list`, `agents.agent.revoke` (admin) and
-`host.system.info`, `host.service.status` (viewer, target = agent ID). The
+`host.system.info`, `host.service.status`, `wireguard.interface.list`,
+`wireguard.peer.list` (viewer, target = agent ID). The
 `unit` parameter of `host.service.status` must be on the allowlist
 `<data-dir>/agent-services.json` (`{"units":["sshd.service"]}`, default empty =
 everything rejected; mode must not allow group/other writes). Agent answers are
@@ -270,6 +271,13 @@ checked against a fixed schema (`os`, `kernel`, `uptimeSeconds`; `unit`,
 `activeState`, `subState`). Per agent at most 8 queued and 16 open jobs; a
 job waits 30 s for an answer (`upstream_unavailable` if the agent does not
 poll). Enrolment attempts are written to the audit log, never the token.
+The `interface` parameter of the two WireGuard actions must be a valid Linux
+interface name (`^[A-Za-z0-9_=+.][A-Za-z0-9_=+.-]{0,14}$`, not `.`/`..`); it is
+optional for `wireguard.interface.list`. Their answers are validated again
+strictly (`internal/agentreg/wireguard.go`): public keys are base64 of 32
+bytes, endpoints `host:port` IPs, allowed IPs canonical CIDRs, counters bounded,
+and any unknown field (such as a key field) makes the whole answer
+`ErrInvalidResult`.
 
 ### Agent administration (API and web)
 
@@ -334,17 +342,35 @@ its own client certificate; there is no infrastructure token on the host.
   exponentially with jitter from 1 s to 60 s, reset after a success. A `403`
   (certificate revoked or unknown) ends the process with exit code 3 instead of
   retrying. SIGTERM/SIGINT stop it cleanly.
-- **Actions.** Exactly `host.system.info` (OS from `/etc/os-release`, kernel
+- **Actions.** A fixed set: `host.system.info` (OS from `/etc/os-release`, kernel
   from `/proc`, uptime from `/proc/uptime`) and `host.service.status`. Unknown
   actions are answered with an error result without running anything. A unit
   must match the unit name pattern (no leading `-`) **and** be on the local
   allowlist `units` of the agent configuration (second line of defence next to
   the executor's allowlist; empty = everything rejected).
-- **Only exec path.** `internal/actions/runner.go` calls
+  `wireguard.interface.list` and `wireguard.peer.list` are described below.
+- **Exec paths.** `internal/actions/runner.go` calls
   `/usr/bin/systemctl show --no-pager --property=ActiveState,SubState -- <unit>`
-  directly (no shell, environment `LC_ALL=C`, 5 s timeout, 4 KiB output). A
+  directly (no shell, environment `LC_ALL=C`, 5 s timeout, 4 KiB output);
+  `internal/wireguard/runner.go` is the only other one (`/usr/bin/wg`). A
   source test fails if `os/exec` appears anywhere else, if shell strings
-  appear, or if the registry contains more than the two actions.
+  appear, or if the registry contains other than the fixed actions. Exactly two
+  processes can be started: `systemctl show` and `wg show <iface> dump`.
+- **WireGuard read actions.** `wireguard.interface.list` (optional `interface`;
+  without it every interface of the optional allowlist
+  `wireguardInterfaces`) and `wireguard.peer.list` (`interface` required).
+  `internal/wireguard` runs `/usr/bin/wg show <iface> dump` (no shell, 5 s,
+  256 KiB output, stderr discarded) only when such an action arrives. The
+  interface name is validated (Linux ifname rules, at most 15 bytes) and
+  checked against the allowlist **before** a process starts. The dump parser
+  skips the private key and the preshared keys by position, so they are never
+  converted, stored, logged or returned; the output buffer is wiped after
+  parsing. The result consists of fixed, validated fields (public key, listen
+  port, fwmark, peer count; endpoint, allowed IPs, handshake, transfer,
+  keepalive). Any malformed line gives the generic error `action failed`.
+  `wg show` needs `CAP_NET_ADMIN` and netlink sockets: the installer grants
+  them only through the optional drop-in `--enable-wireguard`, a deliberate
+  and narrow exception to the empty capability set of ADR 0013.
 
 #### Installation of the agent
 

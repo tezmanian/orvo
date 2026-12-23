@@ -49,6 +49,12 @@ func Register(reg *action.Registry, svc *Service) error {
 	nameSchema := action.Schema{
 		{Name: "name", Type: action.String, Required: true, MinLen: 1, MaxLen: 63, Pattern: NameRE},
 	}
+	ifaceSchema := action.Schema{
+		{Name: "interface", Type: action.String, Required: true, MinLen: 1, MaxLen: 15, Pattern: ifnameRE},
+	}
+	ifaceOptSchema := action.Schema{
+		{Name: "interface", Type: action.String, MinLen: 1, MaxLen: 15, Pattern: ifnameRE},
+	}
 	unitSchema := action.Schema{
 		{Name: "unit", Type: action.String, Required: true, MinLen: 1, MaxLen: 255, Pattern: unitRE},
 	}
@@ -58,6 +64,8 @@ func Register(reg *action.Registry, svc *Service) error {
 		{Name: ActionRevoke, MinRole: action.RoleAdmin, Destructive: true, Handler: svc.revoke},
 		{Name: ActionSystemInfo, MinRole: action.RoleViewer, Handler: svc.systemInfo},
 		{Name: ActionServiceStatus, MinRole: action.RoleViewer, Schema: unitSchema, Handler: svc.serviceStatus},
+		{Name: ActionWireGuardInterfaceList, MinRole: action.RoleViewer, Schema: ifaceOptSchema, Handler: svc.wireguardInterfaceList},
+		{Name: ActionWireGuardPeerList, MinRole: action.RoleViewer, Schema: ifaceSchema, Handler: svc.wireguardPeerList},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {

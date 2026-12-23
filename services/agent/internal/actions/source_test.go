@@ -43,7 +43,10 @@ func sourceFiles(t *testing.T) map[string]*ast.File {
 	return files
 }
 
-const runnerFile = "../../internal/actions/runner.go"
+const (
+	runnerFile   = "../../internal/actions/runner.go"
+	wgRunnerFile = "../../internal/wireguard/runner.go"
+)
 
 func TestOnlyRunnerImportsOSExec(t *testing.T) {
 	sawRunner := false
@@ -51,7 +54,7 @@ func TestOnlyRunnerImportsOSExec(t *testing.T) {
 		for _, imp := range f.Imports {
 			p, _ := strconv.Unquote(imp.Path.Value)
 			if p == "os/exec" {
-				if path != runnerFile {
+				if path != runnerFile && path != wgRunnerFile {
 					t.Errorf("%s imports os/exec", path)
 				} else {
 					sawRunner = true
@@ -80,7 +83,7 @@ func TestNoProcessStartingCallsOutsideRunner(t *testing.T) {
 			if !ok {
 				return true
 			}
-			if forbidden[pkg.Name][sel.Sel.Name] && path != runnerFile {
+			if forbidden[pkg.Name][sel.Sel.Name] && path != runnerFile && path != wgRunnerFile {
 				t.Errorf("%s uses %s.%s", path, pkg.Name, sel.Sel.Name)
 			}
 			return true
@@ -108,38 +111,71 @@ func TestNoShellStrings(t *testing.T) {
 	}
 }
 
-func TestRunnerExecutesOnlyTheFixedBinary(t *testing.T) {
-	f := sourceFiles(t)[runnerFile]
-	if f == nil {
-		t.Fatal("runner.go not found")
+// stringConst returns the value of the top-level string constant name.
+func stringConst(f *ast.File, name string) string {
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs := spec.(*ast.ValueSpec)
+			for i, id := range vs.Names {
+				if id.Name == name && i < len(vs.Values) {
+					if lit, ok := vs.Values[i].(*ast.BasicLit); ok {
+						s, _ := strconv.Unquote(lit.Value)
+						return s
+					}
+				}
+			}
+		}
 	}
-	calls := 0
-	ast.Inspect(f, func(n ast.Node) bool {
-		call, ok := n.(*ast.CallExpr)
-		if !ok {
-			return true
+	return ""
+}
+
+// The agent may start exactly two processes: systemctl show and
+// /usr/bin/wg show <iface> dump. Each runner has one exec call that uses its
+// own fixed path constant.
+func TestRunnersExecuteOnlyTheFixedBinaries(t *testing.T) {
+	cases := []struct {
+		file, constName, value string
+	}{
+		{runnerFile, "systemctlPath", "/usr/bin/systemctl"},
+		{wgRunnerFile, "wgPath", "/usr/bin/wg"},
+	}
+	for _, c := range cases {
+		f := sourceFiles(t)[c.file]
+		if f == nil {
+			t.Fatalf("%s not found", c.file)
 		}
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
-			return true
-		}
-		if x, ok := sel.X.(*ast.Ident); ok && x.Name == "exec" {
-			calls++
-			if sel.Sel.Name != "CommandContext" || len(call.Args) < 2 {
-				t.Errorf("unexpected exec call %s", sel.Sel.Name)
+		calls := 0
+		ast.Inspect(f, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
 				return true
 			}
-			if id, ok := call.Args[1].(*ast.Ident); !ok || id.Name != "systemctlPath" {
-				t.Error("exec.CommandContext must use the systemctlPath constant")
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
 			}
+			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "exec" {
+				calls++
+				if sel.Sel.Name != "CommandContext" || len(call.Args) < 2 {
+					t.Errorf("%s: unexpected exec call %s", c.file, sel.Sel.Name)
+					return true
+				}
+				if id, ok := call.Args[1].(*ast.Ident); !ok || id.Name != c.constName {
+					t.Errorf("%s: exec.CommandContext must use the %s constant", c.file, c.constName)
+				}
+			}
+			return true
+		})
+		if calls != 1 {
+			t.Errorf("%s: want exactly one exec call, got %d", c.file, calls)
 		}
-		return true
-	})
-	if calls != 1 {
-		t.Errorf("want exactly one exec call, got %d", calls)
-	}
-	if systemctlPath != "/usr/bin/systemctl" {
-		t.Errorf("systemctlPath = %q", systemctlPath)
+		if got := stringConst(f, c.constName); got != c.value {
+			t.Errorf("%s = %q, want %q", c.constName, got, c.value)
+		}
 	}
 }
 
@@ -149,7 +185,7 @@ func TestRegistryNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := reg.Names()
-	if !reflect.DeepEqual(names, []string{"host.service.status", "host.system.info"}) {
+	if !reflect.DeepEqual(names, []string{"host.service.status", "host.system.info", "wireguard.interface.list", "wireguard.peer.list"}) {
 		t.Fatalf("registry names: %v", names)
 	}
 	for _, n := range names {
