@@ -262,9 +262,14 @@ func TestStatusMapping(t *testing.T) {
 
 func TestTimeout(t *testing.T) {
 	f := newFakeProxmox(t)
-	f.setHandler(func(_ http.ResponseWriter, r *http.Request) {
+	// The handler must not answer before the client deadline, even when the
+	// server sees its request context end early under load. It waits for the
+	// test to finish; this cleanup runs before the server's Close.
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	f.setHandler(func(_ http.ResponseWriter, _ *http.Request) {
 		select {
-		case <-r.Context().Done():
+		case <-release:
 		case <-time.After(5 * time.Second):
 		}
 	})
