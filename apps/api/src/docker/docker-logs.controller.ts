@@ -12,15 +12,13 @@ import { type ServerResponse } from 'node:http';
 import { AuditService } from '../audit/audit.service.js';
 import { Roles } from '../auth/decorators.js';
 import { type AuthRequest, type AuthenticatedUser } from '../auth/request.js';
-import { ExecutorActionError, type LogFrame } from '../executor/executor.client.js';
+import { type LogFrame } from '../executor/executor.client.js';
+import { LogStreamLimiter } from '../streams/log-stream-limiter.js';
+import { HEARTBEAT_INTERVAL_MS, MAX_STREAM_MS, pumpLogs } from '../streams/log-pump.js';
 import { containerIdSchema, hostSchema, logsQuerySchema, parseInput } from './dto.js';
-import { LogStreamLimiter } from './docker-logs.limiter.js';
 import { DockerService } from './docker.service.js';
 
-/** Comment frame that keeps proxies and the browser connection alive. */
-export const HEARTBEAT_INTERVAL_MS = 15_000;
-/** Same limit as the executor; the API enforces it too and then ends the stream with reason `timeout`. */
-export const MAX_STREAM_MS = 5 * 60_000;
+export { HEARTBEAT_INTERVAL_MS, MAX_STREAM_MS };
 
 const TARGET = 'docker.container';
 
@@ -103,7 +101,7 @@ export class DockerLogsController {
     }
   }
 
-  private async pump(
+  private pump(
     actor: AuthenticatedUser,
     res: ServerResponse,
     stream: AsyncGenerator<LogFrame, void>,
@@ -111,82 +109,28 @@ export class DockerLogsController {
     isClosed: () => boolean,
     meta: { host: string; id: string; follow: boolean; tail: number; since?: number },
   ): Promise<void> {
-    res.statusCode = 200;
-    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.setHeader('X-Accel-Buffering', 'no');
-    res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders();
-
-    const startedAt = Date.now();
-    let frames = 0;
-    let bytes = 0;
-    let outcome: { result: 'success' | 'failure'; reason?: string; code?: string } = {
-      result: 'success',
-      reason: 'client_disconnect',
-    };
-    let timedOut = false;
-
-    await this.record(actor, meta.id, 'docker.container_logs_start', 'success', {
-      host: meta.host,
-      follow: meta.follow,
-      tail: meta.tail,
-      since: meta.since,
+    return pumpLogs({
+      res,
+      stream,
+      abort,
+      isClosed,
+      onStart: () =>
+        this.record(actor, meta.id, 'docker.container_logs_start', 'success', {
+          host: meta.host,
+          follow: meta.follow,
+          tail: meta.tail,
+          since: meta.since,
+        }),
+      onEnd: (outcome, stats) =>
+        this.record(actor, meta.id, 'docker.container_logs_end', outcome.result, {
+          host: meta.host,
+          ...(outcome.reason ? { reason: outcome.reason } : {}),
+          ...(outcome.code ? { code: outcome.code } : {}),
+          durationMs: stats.durationMs,
+          frames: stats.frames,
+          bytes: stats.bytes,
+        }),
     });
-
-    const heartbeat = setInterval(() => {
-      if (!isClosed() && !res.writableEnded) res.write(': ping\n\n');
-    }, HEARTBEAT_INTERVAL_MS);
-    const deadline = setTimeout(() => {
-      timedOut = true;
-      abort.abort();
-    }, MAX_STREAM_MS);
-    const aborted = new Promise<'aborted'>((resolve) => {
-      abort.signal.addEventListener('abort', () => resolve('aborted'), { once: true });
-    });
-
-    try {
-      for (;;) {
-        const next = await Promise.race([stream.next(), aborted]);
-        if (next === 'aborted' || next.done) break;
-        const frame = next.value;
-        if (frame.type === 'end') {
-          outcome = { result: 'success', reason: frame.reason };
-          if (!(await send(res, 'end', { reason: frame.reason }, isClosed))) break;
-          break;
-        }
-        frames += 1;
-        bytes += Buffer.byteLength(frame.line);
-        const data = {
-          stream: frame.stream,
-          ...(frame.ts ? { ts: frame.ts } : {}),
-          line: frame.line,
-        };
-        if (!(await send(res, 'log', data, isClosed))) break;
-      }
-      if (timedOut && !isClosed()) {
-        outcome = { result: 'success', reason: 'timeout' };
-        await send(res, 'end', { reason: 'timeout' }, isClosed);
-      }
-    } catch (error) {
-      // Only the fixed code of an ExecutorActionError is passed on; the error
-      // itself and its message are dropped.
-      const code = error instanceof ExecutorActionError ? error.code : 'internal_error';
-      outcome = { result: 'failure', code };
-      if (!isClosed()) await send(res, 'error', { code }, isClosed);
-    } finally {
-      clearInterval(heartbeat);
-      clearTimeout(deadline);
-      if (!res.writableEnded && !res.destroyed) res.end();
-      await this.record(actor, meta.id, 'docker.container_logs_end', outcome.result, {
-        host: meta.host,
-        ...(outcome.reason ? { reason: outcome.reason } : {}),
-        ...(outcome.code ? { code: outcome.code } : {}),
-        durationMs: Date.now() - startedAt,
-        frames,
-        bytes,
-      });
-    }
   }
 
   /** Fail open like the interceptor (ADR 0012); logs the action and error type only. */
@@ -219,29 +163,4 @@ export class DockerLogsController {
 function actorOf(request: AuthRequest): AuthenticatedUser {
   if (!request.user) throw new UnauthorizedException();
   return request.user;
-}
-
-/**
- * Writes one SSE event and waits for `drain` when the socket buffer is full
- * (backpressure: the next frame is only pulled afterwards). Resolves false if
- * the response is closed, also while waiting.
- */
-async function send(
-  res: ServerResponse,
-  event: string,
-  data: unknown,
-  isClosed: () => boolean,
-): Promise<boolean> {
-  if (isClosed() || res.writableEnded || res.destroyed) return false;
-  if (res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)) return true;
-  await new Promise<void>((resolve) => {
-    const done = () => {
-      res.off('drain', done);
-      res.off('close', done);
-      resolve();
-    };
-    res.once('drain', done);
-    res.once('close', done);
-  });
-  return !isClosed();
 }
