@@ -69,7 +69,20 @@ second channel (for example the release notes, or a build you did yourself with
 
    Instead of `--binary`/`--sums` you can use `--base-url https://...` (https
    only) and optionally `--version`; the script then downloads both files with
-   `curl --proto '=https'` into a private temporary directory. The token can
+   `curl --proto '=https'` into a private temporary directory. The script
+   appends `/<version>` to the base URL, so for a GitHub release tagged
+   `agent-vX.Y.Z` (assets `orvo-agent-linux-amd64`, `orvo-agent-linux-arm64`,
+   `SHA256SUMS`; URL pattern
+   `https://github.com/tezmanian/orvo/releases/download/agent-vX.Y.Z/...`):
+
+   ```sh
+   sudo bash install-agent.sh \\
+     --base-url https://github.com/tezmanian/orvo/releases/download \\
+     --version agent-vX.Y.Z ...
+   ```
+
+   Releases are not signed yet; `SHA256SUMS` comes from the same place as the
+   binary (see the limits above). The token can
    also be piped to stdin instead of `--token-file`. `--dry-run` only verifies
    the checksum.
 
