@@ -103,10 +103,15 @@ if [ -z "$binary$sums" ] && [ -z "$base_url" ]; then
 fi
 { [ -n "$binary" ] && [ -n "$sums" ]; } || { [ -z "$binary$sums" ] || die "--binary and --sums go together"; }
 [ -z "$prefix" ] || [[ "$prefix" == /* ]] || die "--prefix must be an absolute path"
+if [ -n "$prefix" ]; then
+  # Canonicalise (//, /., /./, /a/.., symlinks to /) so that every spelling of
+  # the system root is treated as "no prefix".
+  prefix="$(realpath -m -- "$prefix")" || die "cannot normalise --prefix"
+  [ "$prefix" != "/" ] || prefix=""
+fi
 if [ "$insecure_skip" -eq 1 ]; then
   { [ -n "$binary" ] && [ -n "$sums" ] && [ -n "$prefix" ]; } ||
-    die "--insecure-skip-signature is only allowed with --binary, --sums and --prefix (local tests)"
-  [ "${prefix%/}" != "" ] || die "--insecure-skip-signature is not allowed with the system prefix"
+    die "--insecure-skip-signature is only allowed with --binary, --sums and a non-root --prefix (local tests)"
   [ -z "$sums_sig" ] || die "--sums-sig and --insecure-skip-signature exclude each other"
 elif [ -n "$binary" ]; then
   [ -n "$sums_sig" ] || die "--sums-sig is required with --binary/--sums (the signature of SHA256SUMS)"

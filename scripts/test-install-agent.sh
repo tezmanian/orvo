@@ -253,11 +253,15 @@ fi
 # (n) --insecure-skip-signature is refused outside local tests
 for args in "--base-url https://example.invalid/rel --prefix $work/p-n1" \
   "--binary $work/agent-ok --sums $work/sums-ok" \
-  "--binary $work/agent-ok --sums $work/sums-ok --prefix /"; do
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix /" \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix //" \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix /." \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix /./" \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix /tmp/.."; do
   # shellcheck disable=SC2086
   if ! bash "$script" --insecure-skip-signature $args --executor https://executor.example.lan:4101 \
     --ca-file "$work/ca.crt" </dev/null >"$work/out" 2>&1 &&
-    grep -q 'only allowed with --binary, --sums and --prefix\|not allowed with the system prefix' "$work/out" &&
+    grep -q 'only allowed with --binary, --sums and a non-root --prefix' "$work/out" &&
     [ ! -e "$work/p-n1" ]; then
     pass "--insecure-skip-signature refused: $args"
   else
