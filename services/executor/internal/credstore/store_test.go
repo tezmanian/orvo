@@ -450,3 +450,26 @@ func TestLoadKeyRejectsBadFiles(t *testing.T) {
 		t.Error("mode 0644 accepted")
 	}
 }
+
+func TestDocoCDAPIKeyType(t *testing.T) {
+	if !containsString(Types(), TypeDocoCDAPIKey) || TypeDocoCDAPIKey != "dococd.apikey" {
+		t.Fatalf("types = %v", Types())
+	}
+	s, _ := openStore(t, t.TempDir(), testKey(1))
+	m, err := s.Create(TypeDocoCDAPIKey, "doco", []byte("dcd_key"))
+	if err != nil || m.Type != TypeDocoCDAPIKey {
+		t.Fatalf("create: %+v %v", m, err)
+	}
+	if _, err := s.Create(TypeDocoCDAPIKey, "big", bytes.Repeat([]byte("a"), DefaultMaxSecretBytes+1)); !errors.Is(err, ErrSecretSize) {
+		t.Errorf("oversize secret: %v", err)
+	}
+}
+
+func containsString(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}

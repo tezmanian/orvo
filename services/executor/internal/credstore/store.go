@@ -27,6 +27,7 @@ const (
 	TypeUnifiLogin      = "unifi.login"
 	TypeTailscaleAPIKey = "tailscale.apikey"
 	TypeKubeconfig      = "kubeconfig"
+	TypeDocoCDAPIKey    = "dococd.apikey"
 
 	// DefaultMaxSecretBytes applies to all types without a larger limit.
 	DefaultMaxSecretBytes = 8 << 10
@@ -41,6 +42,7 @@ var typeLimits = map[string]int{
 	TypeUnifiLogin:      DefaultMaxSecretBytes,
 	TypeTailscaleAPIKey: DefaultMaxSecretBytes,
 	TypeKubeconfig:      KubeconfigMaxSecretBytes,
+	TypeDocoCDAPIKey:    DefaultMaxSecretBytes,
 }
 
 // Types returns the allowed credential types, sorted.

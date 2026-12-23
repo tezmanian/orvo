@@ -1,0 +1,5 @@
+[
+  {"name":"web","repository":"example/web","docker_context":"prod","status":"running","commit":"abc1234","updated_at":"2026-01-02T10:01:00Z","env":{"TOKEN":"must-not-leak"}},
+  {"name":"db","repository":"example/db","docker_context":"prod","status":"running","commit":"def5678","updated_at":"2026-01-02T09:00:00Z"},
+  {"name":"other","repository":"example/other","docker_context":"lab","status":"stopped"}
+]

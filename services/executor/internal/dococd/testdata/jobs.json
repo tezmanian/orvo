@@ -1,0 +1,4 @@
+{"jobs":[
+  {"id":"poll-web","project":"web","repository":"example/web","schedule":"every 5m","status":"idle","last_run_at":"2026-01-02T10:00:00Z","next_run_at":"2026-01-02T10:05:00Z"},
+  {"id":"poll-db","project":"db","schedule":"every 1h","status":"running"}
+]}

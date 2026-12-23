@@ -95,6 +95,14 @@ These rules apply to every feature and every plugin:
   actions (`viewer`): `proxmox.cluster.status`, `proxmox.node.list`,
   `proxmox.guest.list` (VMs and LXC merged) and `proxmox.guest.status`
   (ARCHITECTURE.md, "Proxmox integration").
+- **doco-cd read access.** The executor reads doco-cd (GitOps for Docker
+  Compose) through its REST API with an API key from the vault
+  (`dococd.apikey`), over TLS with a CA or a pinned SHA-256 fingerprint (plain
+  http only for loopback IPs). Seven read-only actions (`viewer`):
+  `dococd.api.health`, `dococd.run.list`, `dococd.run.get`, `dococd.project.list`,
+  `dococd.project.get`, `dococd.job.list` and `dococd.syncwindow.list`. Docker
+  contexts must be on a per-endpoint allowlist. No deletes, no storage
+  compaction (ARCHITECTURE.md, "doco-cd integration").
 - **Proxmox power actions.** `proxmox.guest.start` (`operator`) and
   `proxmox.guest.shutdown`, `.reboot`, `.stop` (`operator`, destructive,
   parameter-bound confirmation) for VMs and LXC. The executor waits for the
