@@ -62,7 +62,7 @@ func TestWireGuardPeerParameterChecks(t *testing.T) {
 		"rm: missing":        {"admin", ActionWireGuardPeerRemove, `{"interface":"wg0"}`},
 		"rm: short key":      {"admin", ActionWireGuardPeerRemove, `{"interface":"wg0","publicKey":"abc"}`},
 		"rm: bad base64":     {"admin", ActionWireGuardPeerRemove, `{"interface":"wg0","publicKey":"` + strings.Repeat("!", 44) + `"}`},
-		"rm: iface":          {"admin", ActionWireGuardPeerRemove, `{"interface":"..","publicKey":"` + k + `"}`},
+		"rm: iface":          {"admin", ActionWireGuardPeerRemove, `{"interface":"wg/0","publicKey":"` + k + `"}`},
 		"rm: unknown":        {"admin", ActionWireGuardPeerRemove, `{"interface":"wg0","publicKey":"` + k + `","x":1}`},
 	}
 	for name, c := range cases {
