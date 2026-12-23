@@ -70,7 +70,7 @@ func ParseDump(out []byte) (InterfaceInfo, []PeerInfo, error) {
 			line, rest, more = out[:i], out[i+1:], true
 		}
 		if len(line) == 0 || len(line) > maxLineBytes {
-			return info, nil, errDump
+			return InterfaceInfo{}, nil, errDump
 		}
 		fields := bytes.Split(line, []byte{'\t'})
 		if first {
