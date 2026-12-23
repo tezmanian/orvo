@@ -48,6 +48,10 @@ func TestRejects(t *testing.T) {
 		{"option unit", `{"executor":"https://h:1","units":["-h.service"]}`},
 		{"no suffix", `{"executor":"https://h:1","units":["sshd"]}`},
 		{"duplicate", `{"executor":"https://h:1","units":["a.service","a.service"]}`},
+		{"bad wg interface", `{"executor":"https://h:1","wireguardInterfaces":["wg0/x"]}`},
+		{"option wg interface", `{"executor":"https://h:1","wireguardInterfaces":["-wg0"]}`},
+		{"long wg interface", `{"executor":"https://h:1","wireguardInterfaces":["0123456789abcdef"]}`},
+		{"duplicate wg interface", `{"executor":"https://h:1","wireguardInterfaces":["wg0","wg0"]}`},
 		{"trailing data", `{"executor":"https://h:1"} {}`},
 		{"not json", `executor: https://h:1`},
 		{"missing address", `{}`},
@@ -72,5 +76,27 @@ func TestLoadRejectsUnsafeMode(t *testing.T) {
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "nope.json")); err == nil {
 		t.Fatal("missing file accepted")
+	}
+}
+
+func TestWireGuardInterfaces(t *testing.T) {
+	c, err := Parse([]byte(`{"executor":"https://h:1","wireguardInterfaces":["wg0","wg-lan"]}`))
+	if err != nil || len(c.WireGuardInterfaces) != 2 {
+		t.Fatalf("c=%+v err=%v", c, err)
+	}
+}
+
+func TestValidIfname(t *testing.T) {
+	good := []string{"wg0", "a", "0123456789abcde", "wg-lan", "wg_1", "a.b", "a=b", "a+b", ".a", "..a"}
+	bad := []string{"", ".", "..", "-wg0", "0123456789abcdef", "wg/0", "wg 0", "wg\t0", "wg\n", "wg\x00", "wgü", "wg:0", "wg;id", "wg\x7f"}
+	for _, n := range good {
+		if !ValidIfname(n) {
+			t.Errorf("%q rejected", n)
+		}
+	}
+	for _, n := range bad {
+		if ValidIfname(n) {
+			t.Errorf("%q accepted", n)
+		}
 	}
 }

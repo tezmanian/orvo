@@ -2,7 +2,7 @@
 
 Small Go program (standard library only) that runs on a host as a systemd
 service. It enrols once with a one-time token, then connects to the executor
-itself (agent-initiated, mutual TLS 1.3, long poll) and runs two fixed actions.
+itself (agent-initiated, mutual TLS 1.3, long poll) and runs a few fixed actions.
 See [ADR 0013](../../docs/decisions/0013-host-agent.md) and the section "The
 agent program" in [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
@@ -10,11 +10,17 @@ agent program" in [ARCHITECTURE.md](../../ARCHITECTURE.md).
 
 - The only credential on the host is the agent's own client certificate. The
   private key is generated locally (ECDSA P-256) and never leaves the host.
-- No generic shell or command action. The registry has exactly two actions:
+- No generic shell or command action. The registry is a fixed set of actions:
   - `host.system.info` - OS (`/etc/os-release`), kernel (`/proc`), uptime.
   - `host.service.status` - `ActiveState`/`SubState` of an allowlisted systemd
     unit, via a direct call of `/usr/bin/systemctl` with fixed arguments and
     `--` before the unit (no shell).
+  - `wireguard.interface.list` / `wireguard.peer.list` - read-only, via
+    `/usr/bin/wg show <interface> dump` (no shell). The parser skips private and
+    preshared keys by position; only validated public fields are returned.
+    The interface name follows the Linux rules and may be restricted with
+    `wireguardInterfaces` in the configuration. `wg` needs `CAP_NET_ADMIN`, see
+    `--enable-wireguard` in [docs/host-agent.md](../../docs/host-agent.md).
 - Unknown actions are rejected without running anything. A unit must match the
   unit name pattern and be listed in `units` of the local configuration; an empty
   list rejects everything. The executor has its own allowlist as well.
@@ -56,7 +62,9 @@ writable by group or others.
 
 `executor` must be an `https` URL of the executor's agent listener. Unit names
 match `^[A-Za-z0-9:_.@-]{1,200}\.(service|socket|timer|target|mount)$` and must
-not start with `-`.
+not start with `-`. The optional `wireguardInterfaces` (list of Linux interface
+names, at most 15 characters) restricts the `wireguard.*` actions; empty = any
+valid name.
 
 ## State directory
 
