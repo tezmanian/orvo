@@ -33,7 +33,7 @@ export function FormField({
         </p>
       ) : null}
       {error ? (
-        <p id={errorId} className="text-xs text-red-300">
+        <p id={errorId} className="text-xs text-danger">
           {error}
         </p>
       ) : null}

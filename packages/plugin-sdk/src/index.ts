@@ -1,6 +1,7 @@
 export {
   CURRENT_MANIFEST_VERSION,
   PERMISSIONS,
+  RESOURCE_CATEGORIES,
   parseManifest,
   pluginActionSchema,
   pluginManifestSchema,
@@ -16,4 +17,11 @@ export {
   type InputField,
   type InputSchema,
 } from './input-schema.js';
-export { ICONS, uiSchema, viewSchema, type PluginUi, type PluginView } from './ui.js';
+export {
+  ICONS,
+  logsViewSchema,
+  uiSchema,
+  viewSchema,
+  type PluginUi,
+  type PluginView,
+} from './ui.js';

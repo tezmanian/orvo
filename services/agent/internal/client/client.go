@@ -113,6 +113,9 @@ func Run(ctx context.Context, c Config) error {
 			log.Info("job received", "job", j.ID, "action", j.Action)
 			res := c.Actions.Execute(ctx, j.Action, j.Params)
 			err = postResult(ctx, hc, base, j.ID, res)
+			// The result may hold a one-time secret (peer.add): it is posted at
+			// most once, never retried, and wiped afterwards.
+			clear(res.Data)
 			if err == nil {
 				log.Info("job finished", "job", j.ID, "ok", res.OK)
 				continue
@@ -254,6 +257,7 @@ func postResult(ctx context.Context, hc *http.Client, base, id string, res actio
 	if err != nil || len(body) > maxResultBytes {
 		body, _ = json.Marshal(actions.Result{Error: "result too large"})
 	}
+	defer clear(body)
 	ctx, cancel := context.WithTimeout(ctx, postTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+jobsPath+"/"+id+"/result", bytes.NewReader(body))

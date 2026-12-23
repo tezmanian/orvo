@@ -378,6 +378,114 @@ export const dockerManifest = (over: Record<string, unknown> = {}): Record<strin
   ...over,
 });
 
+/** Fake plugin that acts on UniFi devices through the executor. */
+export const unifiManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-unifi',
+  name: 'Fake unifi',
+  version: '0.1.0',
+  resources: [{ kind: 'unifi.device', label: 'Device' }],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['unifi.device'] },
+    {
+      id: 'restart',
+      label: 'Restart',
+      targets: ['unifi.device'],
+      destructive: true,
+      confirm: 'Restart this device?',
+    },
+  ],
+  ...over,
+});
+
+/** Fake plugin that acts on Proxmox guests through the executor. */
+export const proxmoxManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-proxmox',
+  name: 'Fake proxmox',
+  version: '0.1.0',
+  resources: [{ kind: 'proxmox.guest', label: 'Guest' }],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['proxmox.guest'] },
+    { id: 'start', label: 'Start', targets: ['proxmox.guest'] },
+    ...['shutdown', 'reboot', 'stop'].map((id) => ({
+      id,
+      label: id,
+      targets: ['proxmox.guest'],
+      destructive: true,
+      confirm: `${id} this guest?`,
+    })),
+  ],
+  ...over,
+});
+
+/** Fake plugin that acts on Kubernetes workloads and pods through the executor. */
+export const kubernetesManifest = (
+  over: Record<string, unknown> = {},
+): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-kubernetes',
+  name: 'Fake kubernetes',
+  version: '0.1.0',
+  resources: [
+    { kind: 'kubernetes.workload', label: 'Workload' },
+    { kind: 'kubernetes.pod', label: 'Pod' },
+  ],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['kubernetes.workload', 'kubernetes.pod'] },
+    ...['restart', 'scale'].map((id) => ({
+      id,
+      label: id,
+      targets: ['kubernetes.workload'],
+      destructive: true,
+      confirm: `${id} this workload?`,
+    })),
+  ],
+  ...over,
+});
+
+/** Fake plugin that manages WireGuard peers through the executor. */
+export const wireguardManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-wireguard',
+  name: 'Fake wireguard',
+  version: '0.1.0',
+  resources: [
+    { kind: 'wireguard.interface', label: 'Interface' },
+    { kind: 'wireguard.peer', label: 'Peer' },
+  ],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['wireguard.interface', 'wireguard.peer'] },
+    { id: 'add', label: 'Add peer', targets: ['wireguard.interface'] },
+    {
+      id: 'remove',
+      label: 'Remove peer',
+      targets: ['wireguard.peer'],
+      destructive: true,
+      confirm: 'Remove this peer?',
+    },
+  ],
+  ...over,
+});
+
+/** Sentinels of the fake `wireguard.peer.add` result; tests look for them in logs and audit. */
+export const FAKE_WG_PRIVATE_KEY = 'SENTINELPRIVATEKEYSENTINELPRIVATEKEYSENT=';
+export const FAKE_WG_CONFIG = `[Interface]\nPrivateKey = ${FAKE_WG_PRIVATE_KEY}\nAddress = 10.8.0.2/32\n`;
+/** Public key of the fake add result (32 bytes of 0x01). */
+export const FAKE_WG_PUBLIC_KEY = Buffer.alloc(32, 1).toString('base64');
+
+const proxmoxPowerResult = (action: string) => ({
+  vmid: 101,
+  node: 'pve1',
+  type: 'qemu',
+  action,
+  status: 'completed',
+});
+
 /** Mocked executor client: every method is a spy; nothing leaves the process. */
 export function mockExecutor() {
   const container = { id: 'c1', name: 'web', state: 'running' };
@@ -388,6 +496,63 @@ export function mockExecutor() {
     stopContainer: vi.fn().mockResolvedValue({ id: 'c1', action: 'stop' }),
     restartContainer: vi.fn().mockResolvedValue({ id: 'c1', action: 'restart' }),
     requestConfirmation: vi.fn().mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    listUnifiSites: vi.fn().mockResolvedValue({ sites: [{ id: 's1', name: 'default' }] }),
+    listUnifiDevices: vi.fn().mockResolvedValue({ site: 'default', devices: [] }),
+    listUnifiClients: vi.fn().mockResolvedValue({ site: 'default', clients: [] }),
+    requestUnifiRestartConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    restartUnifiDevice: vi.fn().mockResolvedValue({
+      site: 'default',
+      mac: 'aa:bb:cc:dd:ee:01',
+      action: 'restart',
+      state: 'restarting',
+    }),
+    getProxmoxClusterStatus: vi
+      .fn()
+      .mockResolvedValue({ name: 'lab', clustered: true, quorate: true, nodes: [] }),
+    listProxmoxNodes: vi.fn().mockResolvedValue({ nodes: [] }),
+    listProxmoxGuests: vi.fn().mockResolvedValue({ guests: [] }),
+    getProxmoxGuestStatus: vi.fn().mockResolvedValue({ vmid: 101, status: 'running' }),
+    requestProxmoxPowerConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    startProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('start')),
+    shutdownProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('shutdown')),
+    rebootProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('reboot')),
+    stopProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('stop')),
+    listKubernetesClusters: vi.fn().mockResolvedValue({ clusters: [{ name: 'prod' }] }),
+    listKubernetesNamespaces: vi.fn().mockResolvedValue({ namespaces: [], truncated: false }),
+    listKubernetesWorkloads: vi.fn().mockResolvedValue({ workloads: [], truncated: false }),
+    listKubernetesPods: vi.fn().mockResolvedValue({ pods: [], truncated: false }),
+    requestKubernetesRestartConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    restartKubernetesWorkload: vi.fn().mockResolvedValue({
+      kind: 'deployment',
+      namespace: 'shop',
+      name: 'web',
+      restartedAt: '2026-01-01T00:00:00Z',
+    }),
+    requestKubernetesScaleConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    scaleKubernetesWorkload: vi
+      .fn()
+      .mockResolvedValue({ kind: 'deployment', namespace: 'shop', name: 'web', replicas: 3 }),
+    listWireGuardInterfaces: vi.fn().mockResolvedValue({ interfaces: [] }),
+    listWireGuardPeers: vi.fn().mockResolvedValue({ interface: 'wg0', peers: [] }),
+    addWireGuardPeer: vi.fn().mockResolvedValue({
+      interface: 'wg0',
+      publicKey: FAKE_WG_PUBLIC_KEY,
+      allowedIps: ['10.8.0.2/32'],
+      privateKey: FAKE_WG_PRIVATE_KEY,
+      config: FAKE_WG_CONFIG,
+    }),
+    requestWireGuardPeerRemoveConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    removeWireGuardPeer: vi.fn().mockResolvedValue({ removed: true }),
   };
 }
 

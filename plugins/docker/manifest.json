@@ -1,0 +1,88 @@
+{
+  "manifestVersion": 1,
+  "id": "docker",
+  "name": "Docker",
+  "version": "0.1.0",
+  "description": "Manage Docker containers.",
+  "resources": [
+    {
+      "kind": "docker.host",
+      "label": "Docker host",
+      "category": "host",
+      "sourceLabel": "Docker"
+    },
+    {
+      "kind": "docker.container",
+      "label": "Container",
+      "category": "workload",
+      "sourceLabel": "Docker"
+    }
+  ],
+  "provides": [
+    { "capability": "container.logs", "resources": ["docker.container"] },
+    { "capability": "container.sidecar", "resources": ["docker.container"] },
+    { "capability": "container.exec", "resources": ["docker.container"] }
+  ],
+  "permissions": ["resources.read", "resources.write", "executor.invoke"],
+  "actions": [
+    { "id": "start", "label": "Start", "targets": ["docker.container"] },
+    {
+      "id": "stop",
+      "label": "Stop",
+      "targets": ["docker.container"],
+      "destructive": true,
+      "confirm": "Stop this container?"
+    },
+    {
+      "id": "restart",
+      "label": "Restart",
+      "targets": ["docker.container"],
+      "destructive": true,
+      "confirm": "Restart this container?"
+    }
+  ],
+  "ui": {
+    "views": [
+      {
+        "type": "table",
+        "id": "container-list",
+        "title": "Containers",
+        "resource": "docker.container",
+        "columns": [
+          { "field": "name", "label": "Name" },
+          { "field": "image", "label": "Image" },
+          { "field": "state", "label": "State" },
+          { "field": "status", "label": "Status" }
+        ],
+        "rowActions": ["start", "stop", "restart"]
+      },
+      {
+        "type": "table",
+        "id": "host-list",
+        "title": "Docker hosts",
+        "resource": "docker.host",
+        "columns": [
+          { "field": "name", "label": "Name" },
+          { "field": "serverVersion", "label": "Version" }
+        ]
+      },
+      {
+        "type": "detail",
+        "id": "container-detail",
+        "title": "Container",
+        "resource": "docker.container",
+        "sections": [
+          {
+            "title": "General",
+            "fields": [
+              { "field": "name", "label": "Name" },
+              { "field": "image", "label": "Image" },
+              { "field": "state", "label": "State" },
+              { "field": "created", "label": "Created" }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -30,6 +30,19 @@ export default function SettingsPage() {
         </CardHeader>
         <CardContent />
       </Card>
+      <Card>
+        <CardHeader>
+          <CardTitle>
+            <Link href="/settings/plugins" className="underline-offset-4 hover:underline">
+              Plugins
+            </Link>
+          </CardTitle>
+          <CardDescription>
+            Review requested permissions, approve, enable and disable plugins (admins only).
+          </CardDescription>
+        </CardHeader>
+        <CardContent />
+      </Card>
     </div>
   );
 }

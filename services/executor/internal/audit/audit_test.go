@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,4 +40,24 @@ func TestEntryFields(t *testing.T) {
 
 func TestNilLoggerDiscards(t *testing.T) {
 	New(nil).Log(context.Background(), Entry{Outcome: OutcomeOK})
+}
+
+func TestDetailsAreLoggedAsGroup(t *testing.T) {
+	var buf bytes.Buffer
+	l := New(slog.New(slog.NewJSONHandler(&buf, nil)))
+	l.Log(context.Background(), Entry{Event: EventAction, Outcome: OutcomeOK, Details: []Detail{{Key: "site", Value: "default"}, {Key: "mac", Value: "aa:bb:cc:00:00:01"}}})
+	var m map[string]any
+	if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
+		t.Fatal(err)
+	}
+	det, _ := m["details"].(map[string]any)
+	if len(det) != 2 || det["site"] != "default" || det["mac"] != "aa:bb:cc:00:00:01" {
+		t.Errorf("details = %v", m["details"])
+	}
+
+	buf.Reset()
+	l.Log(context.Background(), Entry{Event: EventAction, Outcome: OutcomeOK})
+	if strings.Contains(buf.String(), "details") {
+		t.Errorf("entry without details has a details field: %s", buf.String())
+	}
 }

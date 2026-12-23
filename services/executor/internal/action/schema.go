@@ -2,6 +2,7 @@ package action
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -221,4 +222,20 @@ func (f Field) decode(v json.RawMessage) (any, error) {
 		return b, nil
 	}
 	return nil, invalidParams("parameter %q has unsupported type", f.Name)
+}
+
+// Digest returns the SHA-256 of the canonical encoding of validated params
+// (encoding/json sorts map keys and emits no whitespace). Nil and empty params
+// give the same digest. Confirmation tokens are bound to it.
+func (p Params) Digest() [sha256.Size]byte {
+	if p == nil {
+		p = Params{}
+	}
+	b, err := json.Marshal(map[string]any(p))
+	if err != nil {
+		// Validated params are plain JSON values, so this cannot happen. Fall
+		// back to a digest no token carries, so the check fails closed.
+		return [sha256.Size]byte{}
+	}
+	return sha256.Sum256(b)
 }

@@ -91,11 +91,12 @@ export class DockerController {
     @Body() body: unknown,
   ): Promise<DockerConfirmation> {
     const input = parseInput(confirmationRequestSchema, body);
-    parseInput(containerIdSchema, id);
+    const containerId = parseInput(containerIdSchema, id);
     return this.docker.requestConfirmation(
       actorOf(request),
       input.action,
       parseInput(hostSchema, host),
+      containerId,
     );
   }
 

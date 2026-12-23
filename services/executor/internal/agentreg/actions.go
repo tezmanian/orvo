@@ -49,6 +49,21 @@ func Register(reg *action.Registry, svc *Service) error {
 	nameSchema := action.Schema{
 		{Name: "name", Type: action.String, Required: true, MinLen: 1, MaxLen: 63, Pattern: NameRE},
 	}
+	ifaceSchema := action.Schema{
+		{Name: "interface", Type: action.String, Required: true, MinLen: 1, MaxLen: 15, Pattern: ifnameRE},
+	}
+	ifaceOptSchema := action.Schema{
+		{Name: "interface", Type: action.String, MinLen: 1, MaxLen: 15, Pattern: ifnameRE},
+	}
+	addSchema := action.Schema{
+		{Name: "interface", Type: action.String, Required: true, MinLen: 1, MaxLen: 15, Pattern: ifnameRE},
+		{Name: "allowedIps", Type: action.String, Required: true, MinLen: 3, MaxLen: 400, Pattern: allowedIPsRE},
+		{Name: "endpoint", Type: action.String, MinLen: 3, MaxLen: 261, Pattern: endpointRE},
+	}
+	removeSchema := action.Schema{
+		{Name: "interface", Type: action.String, Required: true, MinLen: 1, MaxLen: 15, Pattern: ifnameRE},
+		{Name: "publicKey", Type: action.String, Required: true, MinLen: 44, MaxLen: 44, Pattern: pubKeyRE},
+	}
 	unitSchema := action.Schema{
 		{Name: "unit", Type: action.String, Required: true, MinLen: 1, MaxLen: 255, Pattern: unitRE},
 	}
@@ -58,6 +73,12 @@ func Register(reg *action.Registry, svc *Service) error {
 		{Name: ActionRevoke, MinRole: action.RoleAdmin, Destructive: true, Handler: svc.revoke},
 		{Name: ActionSystemInfo, MinRole: action.RoleViewer, Handler: svc.systemInfo},
 		{Name: ActionServiceStatus, MinRole: action.RoleViewer, Schema: unitSchema, Handler: svc.serviceStatus},
+		{Name: ActionWireGuardInterfaceList, MinRole: action.RoleViewer, Schema: ifaceOptSchema, Handler: svc.wireguardInterfaceList},
+		{Name: ActionWireGuardPeerList, MinRole: action.RoleViewer, Schema: ifaceSchema, Handler: svc.wireguardPeerList},
+		{Name: ActionWireGuardPeerAdd, MinRole: action.RoleOperator, Schema: addSchema, Handler: svc.wireguardPeerAdd,
+			AuditKeys: []string{"interface", "allowed_ips", "public_key"}},
+		{Name: ActionWireGuardPeerRemove, MinRole: action.RoleAdmin, Destructive: true, Schema: removeSchema, Handler: svc.wireguardPeerRemove,
+			AuditKeys: []string{"interface", "public_key"}},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {

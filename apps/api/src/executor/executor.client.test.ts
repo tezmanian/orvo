@@ -6,9 +6,15 @@ import type { ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inspect } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { AppConfig } from '../config/config.js';
-import { ExecutorActionError, ExecutorClient, ExecutorClientError } from './executor.client.js';
+import {
+  ExecutorActionError,
+  ExecutorClient,
+  ExecutorClientError,
+  PROXMOX_POWER_TIMEOUT_MS,
+} from './executor.client.js';
 
 // --- minimal DER encoder to create throw-away test certificates -------------
 // Node has no certificate generation API and the API must not gain a
@@ -267,6 +273,34 @@ describe('ExecutorClient', () => {
             'startContainer',
             'stopContainer',
             'restartContainer',
+            'listUnifiSites',
+            'listUnifiDevices',
+            'listUnifiClients',
+            'requestUnifiRestartConfirmation',
+            'restartUnifiDevice',
+            'getProxmoxClusterStatus',
+            'listProxmoxNodes',
+            'listProxmoxGuests',
+            'getProxmoxGuestStatus',
+            'requestProxmoxPowerConfirmation',
+            'startProxmoxGuest',
+            'shutdownProxmoxGuest',
+            'rebootProxmoxGuest',
+            'stopProxmoxGuest',
+            'proxmoxPower',
+            'listKubernetesClusters',
+            'listKubernetesNamespaces',
+            'listKubernetesWorkloads',
+            'listKubernetesPods',
+            'requestKubernetesRestartConfirmation',
+            'restartKubernetesWorkload',
+            'requestKubernetesScaleConfirmation',
+            'scaleKubernetesWorkload',
+            'listWireGuardInterfaces',
+            'listWireGuardPeers',
+            'addWireGuardPeer',
+            'requestWireGuardPeerRemoveConfirmation',
+            'removeWireGuardPeer',
           ].includes(m),
       ),
     ).toEqual([]);
@@ -734,12 +768,12 @@ describe('ExecutorClient docker actions', () => {
     ]);
   });
 
-  it('requests a confirmation for the action and the host', async () => {
+  it('requests a confirmation bound to the action, host and container', async () => {
     const { client, seen } = await start(() => ({
       status: 200,
       body: { token: TOKEN, expiresAt: '2026-01-01T00:01:00Z' },
     }));
-    await expect(client.requestConfirmation(actor, 'stop', 'local')).resolves.toEqual({
+    await expect(client.requestConfirmation(actor, 'stop', 'local', 'aaa111')).resolves.toEqual({
       token: TOKEN,
       expiresAt: '2026-01-01T00:01:00Z',
     });
@@ -751,6 +785,7 @@ describe('ExecutorClient docker actions', () => {
           role: 'operator',
           action: 'docker.container.stop',
           target: 'local',
+          params: { id: 'aaa111' },
         },
       },
     ]);
@@ -1009,5 +1044,771 @@ describe('ExecutorClient container log stream', () => {
       client.streamContainerLogs(actor, 'local', options, controller.signal),
     ).rejects.toBeInstanceOf(ExecutorActionError);
     expect(seen).toHaveLength(0);
+  });
+});
+
+interface Seen {
+  path: string;
+  body: Record<string, unknown>;
+}
+
+async function start(
+  reply: (seen: Seen) => { status: number; body: unknown } | { raw: string } | { hang: true },
+): Promise<{ client: ExecutorClient; seen: Seen[] }> {
+  const material = pki();
+  const seen: Seen[] = [];
+  const server: Server = createServer(
+    {
+      key: material.server.keyPem,
+      cert: material.server.certPem,
+      ca: material.ca.certPem,
+      requestCert: true,
+      rejectUnauthorized: true,
+      minVersion: 'TLSv1.3',
+    },
+    (req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        const entry = {
+          path: `${req.method} ${req.url}`,
+          body: JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>,
+        };
+        seen.push(entry);
+        const out = reply(entry);
+        res.setHeader('Content-Type', 'application/json');
+        if ('hang' in out) return; // never answers
+        if ('raw' in out) {
+          res.end(out.raw);
+        } else {
+          res.statusCode = out.status;
+          res.end(JSON.stringify(out.body));
+        }
+      });
+    },
+  );
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  cleanup.push(() => {
+    server.closeAllConnections();
+    server.close();
+  });
+  const config = {
+    ...writeFiles({
+      cert: material.client.certPem,
+      key: material.client.keyPem,
+      ca: material.ca.certPem,
+    }),
+    executorUrl: `https://127.0.0.1:${(server.address() as AddressInfo).port}`,
+  };
+  const client = new ExecutorClient(config);
+  cleanup.push(() => client.onModuleDestroy());
+  return { client, seen };
+}
+
+describe('ExecutorClient unifi actions', () => {
+  const actor = { id: 'user-3', role: 'operator' };
+  const TOKEN = 'TOKEN-unifi-55bb';
+
+  const device = {
+    id: 'd1',
+    name: 'AP',
+    model: 'U6',
+    ip: '10.0.0.2',
+    mac: 'aa:bb:cc:dd:ee:01',
+    status: 'connected',
+    uptimeSeconds: 12,
+    firmware: '6.0',
+  };
+
+  it('lists sites, devices and clients with explicit site and no token', async () => {
+    const { client, seen } = await start(({ body }) => {
+      const result =
+        body.action === 'unifi.site.list'
+          ? { sites: [{ id: 's1', name: 'default', description: 'Home' }] }
+          : body.action === 'unifi.device.list'
+            ? { site: 'default', devices: [device], truncated: true }
+            : {
+                site: 'default',
+                clients: [
+                  { name: 'pc', ip: '10.0.0.9', mac: 'aa:bb:cc:dd:ee:09', connection: 'wired' },
+                ],
+              };
+      return { status: 200, body: { result } };
+    });
+    expect((await client.listUnifiSites(actor, 'home')).sites).toHaveLength(1);
+    expect(await client.listUnifiDevices(actor, 'home', 'default')).toEqual({
+      site: 'default',
+      devices: [device],
+      truncated: true,
+    });
+    expect((await client.listUnifiClients(actor, 'home', 'default')).clients[0]?.connection).toBe(
+      'wired',
+    );
+    expect(seen.map((s) => s.body)).toEqual([
+      { user: 'user-3', role: 'operator', action: 'unifi.site.list', target: 'home' },
+      {
+        user: 'user-3',
+        role: 'operator',
+        action: 'unifi.device.list',
+        target: 'home',
+        params: { site: 'default' },
+      },
+      {
+        user: 'user-3',
+        role: 'operator',
+        action: 'unifi.client.list',
+        target: 'home',
+        params: { site: 'default' },
+      },
+    ]);
+  });
+
+  it('treats null lists as empty and rejects invalid or oversized answers', async () => {
+    let mode = 0;
+    const { client } = await start(() => {
+      mode++;
+      if (mode === 1) return { status: 200, body: { result: { site: 'default', devices: null } } };
+      if (mode === 2) {
+        return {
+          status: 200,
+          body: { result: { site: 'default', clients: [{ name: 'x', connection: 'carrier' }] } },
+        };
+      }
+      return { raw: JSON.stringify({ result: { sites: [], pad: 'x'.repeat(3 * 1024 * 1024) } }) };
+    });
+    expect((await client.listUnifiDevices(actor, 'home', 'default')).devices).toEqual([]);
+    await expect(client.listUnifiClients(actor, 'home', 'default')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+    await expect(client.listUnifiSites(actor, 'home')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+  });
+
+  it('requests the token and restarts with identical, lower-cased params', async () => {
+    const { client, seen } = await start(({ path }) =>
+      path === 'POST /confirmations'
+        ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+        : {
+            status: 200,
+            body: {
+              result: {
+                site: 'default',
+                mac: 'aa:bb:cc:dd:ee:01',
+                action: 'restart',
+                state: 'restarting',
+              },
+            },
+          },
+    );
+    const { token } = await client.requestUnifiRestartConfirmation(
+      actor,
+      'home',
+      'default',
+      'AA:BB:CC:DD:EE:01',
+    );
+    const result = await client.restartUnifiDevice(
+      actor,
+      'home',
+      'default',
+      'AA:BB:CC:DD:EE:01',
+      token,
+    );
+    expect(result).toEqual({
+      site: 'default',
+      mac: 'aa:bb:cc:dd:ee:01',
+      action: 'restart',
+      state: 'restarting',
+    });
+    expect(seen[0]).toMatchObject({
+      path: 'POST /confirmations',
+      body: {
+        action: 'unifi.device.restart',
+        target: 'home',
+        params: { site: 'default', mac: 'aa:bb:cc:dd:ee:01' },
+      },
+    });
+    expect(seen[1]?.body).toMatchObject({
+      action: 'unifi.device.restart',
+      target: 'home',
+      params: seen[0]?.body.params,
+      confirmationToken: TOKEN,
+    });
+  });
+
+  it('rejects invalid site or mac before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: {} }));
+    await expect(client.listUnifiDevices(actor, 'home', '../x')).rejects.toMatchObject({
+      code: 'invalid_params',
+    });
+    await expect(
+      client.requestUnifiRestartConfirmation(actor, 'home', 'default', 'nope'),
+    ).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(
+      client.restartUnifiDevice(actor, 'home', 'default', 'nope', TOKEN),
+    ).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(seen).toHaveLength(0);
+  });
+
+  it('maps executor error codes to fixed errors without the token', async () => {
+    const { client } = await start(() => ({
+      status: 409,
+      body: { error: { code: 'confirmation_invalid', message: `bad ${TOKEN}` } },
+    }));
+    const error = await client
+      .restartUnifiDevice(actor, 'home', 'default', 'aa:bb:cc:dd:ee:01', TOKEN)
+      .catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    expect(error).toMatchObject({ code: 'confirmation_invalid', status: 409 });
+    expect(String((error as Error).message)).not.toContain(TOKEN);
+  });
+});
+
+describe('ExecutorClient proxmox actions', () => {
+  const actor = { id: 'user-4', role: 'operator' };
+  const TOKEN = 'TOKEN-proxmox-77cc';
+  const power = { vmid: 101, node: 'pve1', type: 'qemu', action: 'reboot', status: 'completed' };
+
+  it('reads cluster, nodes and guests as the Go DTOs shape them', async () => {
+    const guest = {
+      vmid: 101,
+      name: 'web',
+      node: 'pve1',
+      type: 'qemu',
+      status: 'running',
+      cpu: 0.5,
+      mem: 1,
+      maxmem: 2,
+      uptimeSeconds: 3,
+      template: false,
+    };
+    const { client, seen } = await start(({ body }) => {
+      const result =
+        body.action === 'proxmox.cluster.status'
+          ? {
+              name: 'lab',
+              clustered: true,
+              quorate: true,
+              nodes: [{ name: 'pve1', online: true, local: true }],
+            }
+          : body.action === 'proxmox.node.list'
+            ? {
+                nodes: [
+                  {
+                    name: 'pve1',
+                    status: 'online',
+                    cpu: 0.1,
+                    maxcpu: 4,
+                    mem: 1,
+                    maxmem: 2,
+                    uptimeSeconds: 5,
+                  },
+                ],
+              }
+            : body.action === 'proxmox.guest.list'
+              ? { guests: [guest] }
+              : { ...guest, cpus: 2, template: undefined };
+      return { status: 200, body: { result } };
+    });
+    expect((await client.getProxmoxClusterStatus(actor, 'lab')).nodes).toHaveLength(1);
+    expect((await client.listProxmoxNodes(actor, 'lab')).nodes[0]?.maxcpu).toBe(4);
+    expect(await client.listProxmoxGuests(actor, 'lab')).toEqual({ guests: [guest] });
+    await client.listProxmoxGuests(actor, 'lab', { type: 'all', node: 'pve1' });
+    expect((await client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'qemu', 101)).cpus).toBe(2);
+    expect(seen.map((s) => s.body)).toEqual([
+      { user: 'user-4', role: 'operator', action: 'proxmox.cluster.status', target: 'lab' },
+      { user: 'user-4', role: 'operator', action: 'proxmox.node.list', target: 'lab' },
+      { user: 'user-4', role: 'operator', action: 'proxmox.guest.list', target: 'lab' },
+      {
+        user: 'user-4',
+        role: 'operator',
+        action: 'proxmox.guest.list',
+        target: 'lab',
+        params: { type: 'all', node: 'pve1' },
+      },
+      {
+        user: 'user-4',
+        role: 'operator',
+        action: 'proxmox.guest.status',
+        target: 'lab',
+        params: { node: 'pve1', type: 'qemu', vmid: 101 },
+      },
+    ]);
+  });
+
+  it('treats null lists as empty and rejects unknown fields and bad values', async () => {
+    let mode = 0;
+    const { client } = await start(() => {
+      mode++;
+      if (mode === 1) return { status: 200, body: { result: { nodes: null } } };
+      if (mode === 2) return { status: 200, body: { result: { guests: [], extra: 1 } } };
+      if (mode === 3) {
+        return { status: 200, body: { result: { ...power, status: 'queued' } } };
+      }
+      return { status: 200, body: { result: { ...power, surprise: true } } };
+    });
+    expect((await client.listProxmoxNodes(actor, 'lab')).nodes).toEqual([]);
+    await expect(client.listProxmoxGuests(actor, 'lab')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+    await expect(client.startProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101)).rejects.toMatchObject(
+      { code: 'upstream_error' },
+    );
+    await expect(client.startProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101)).rejects.toMatchObject(
+      { code: 'upstream_error' },
+    );
+  });
+
+  it('requests the token and acts with identical params; vmid is a number', async () => {
+    const { client, seen } = await start(({ path }) =>
+      path === 'POST /confirmations'
+        ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+        : { status: 200, body: { result: { ...power, upid: 'UPID:pve1:1' } } },
+    );
+    const { token } = await client.requestProxmoxPowerConfirmation(
+      actor,
+      'lab',
+      'reboot',
+      'pve1',
+      'qemu',
+      101,
+    );
+    const result = await client.rebootProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101, token);
+    expect(result).toEqual({ ...power, upid: 'UPID:pve1:1' });
+    expect(seen[0]).toMatchObject({
+      path: 'POST /confirmations',
+      body: {
+        action: 'proxmox.guest.reboot',
+        target: 'lab',
+        params: { node: 'pve1', type: 'qemu', vmid: 101 },
+      },
+    });
+    expect(seen[1]?.body).toMatchObject({
+      action: 'proxmox.guest.reboot',
+      target: 'lab',
+      params: seen[0]?.body.params,
+      confirmationToken: TOKEN,
+    });
+    expect(typeof (seen[1]?.body.params as { vmid: unknown }).vmid).toBe('number');
+  });
+
+  it('start needs no token; shutdown and stop send theirs', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: power } }));
+    await client.startProxmoxGuest(actor, 'lab', 'pve1', 'lxc', 200);
+    await client.shutdownProxmoxGuest(actor, 'lab', 'pve1', 'lxc', 200, TOKEN);
+    await client.stopProxmoxGuest(actor, 'lab', 'pve1', 'lxc', 200, TOKEN);
+    expect(seen.map((s) => s.body.action)).toEqual([
+      'proxmox.guest.start',
+      'proxmox.guest.shutdown',
+      'proxmox.guest.stop',
+    ]);
+    expect(seen[0]?.body).not.toHaveProperty('confirmationToken');
+    expect(seen[1]?.body.confirmationToken).toBe(TOKEN);
+  });
+
+  it('rejects invalid node, type, vmid or a missing token before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: {} }));
+    const bad = [
+      client.getProxmoxGuestStatus(actor, 'lab', '../x', 'qemu', 101),
+      client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'all', 101),
+      client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'qemu', 99),
+      client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'qemu', 1.5),
+      client.getProxmoxGuestStatus(actor, 'lab', 'pve1', 'qemu', 1_000_000_000),
+      client.listProxmoxGuests(actor, 'lab', { type: 'vm' }),
+      client.listProxmoxGuests(actor, 'lab', { node: 'a/b' }),
+      client.requestProxmoxPowerConfirmation(actor, 'lab', 'stop', 'pve1', 'qemu', 0),
+      client.stopProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101, ''),
+    ];
+    for (const p of bad) await expect(p).rejects.toMatchObject({ code: 'invalid_params' });
+    expect(seen).toEqual([]);
+  });
+
+  it('the power timeout lies between the executor deadline (25 s) and the invoke deadline (30 s)', () => {
+    expect(PROXMOX_POWER_TIMEOUT_MS).toBeGreaterThan(25_000);
+    expect(PROXMOX_POWER_TIMEOUT_MS).toBeLessThan(30_000);
+  });
+
+  it('a timed-out power action is upstream_timeout and is not retried', async () => {
+    const { client, seen } = await start(() => ({ hang: true }));
+    // Test hook: shorten the (real) 27 s timeout.
+    (client as unknown as { powerTimeoutMs: number }).powerTimeoutMs = 150;
+    await expect(
+      client.stopProxmoxGuest(actor, 'lab', 'pve1', 'qemu', 101, TOKEN),
+    ).rejects.toMatchObject({ code: 'upstream_timeout' });
+    await new Promise((r) => setTimeout(r, 300));
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe('ExecutorClient kubernetes actions', () => {
+  const actor = { id: 'user-5', role: 'operator' };
+  const TOKEN = 'TOKEN-k8s-55ee';
+  const workload = {
+    name: 'web',
+    namespace: 'shop',
+    kind: 'deployment',
+    replicas: 3,
+    ready: 2,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  const pod = {
+    name: 'web-1',
+    namespace: 'shop',
+    phase: 'Running',
+    node: 'n1',
+    ready: 1,
+    containers: 2,
+    restarts: 0,
+  };
+
+  it('reads clusters, namespaces, workloads and pods as the Go DTOs shape them', async () => {
+    const { client, seen } = await start(({ body }) => {
+      const result =
+        body.action === 'k8s.cluster.list'
+          ? { clusters: [{ name: 'prod' }] }
+          : body.action === 'k8s.namespace.list'
+            ? { namespaces: [{ name: 'shop', phase: 'Active' }], truncated: false }
+            : body.action === 'k8s.workload.list'
+              ? { workloads: [workload], truncated: true }
+              : { pods: [pod], truncated: false };
+      return { status: 200, body: { result } };
+    });
+    expect(await client.listKubernetesClusters(actor)).toEqual({ clusters: [{ name: 'prod' }] });
+    expect((await client.listKubernetesNamespaces(actor, 'prod')).namespaces).toHaveLength(1);
+    expect(await client.listKubernetesWorkloads(actor, 'prod', 'shop', 'deployment')).toEqual({
+      workloads: [workload],
+      truncated: true,
+    });
+    expect((await client.listKubernetesPods(actor, 'prod', 'shop')).pods[0]?.containers).toBe(2);
+    expect(seen.map((s) => s.body)).toEqual([
+      { user: 'user-5', role: 'operator', action: 'k8s.cluster.list', target: '_clusters' },
+      { user: 'user-5', role: 'operator', action: 'k8s.namespace.list', target: 'prod' },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'k8s.workload.list',
+        target: 'prod',
+        params: { namespace: 'shop', kind: 'deployment' },
+      },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'k8s.pod.list',
+        target: 'prod',
+        params: { namespace: 'shop' },
+      },
+    ]);
+  });
+
+  it('treats null lists as empty and rejects unknown fields and wrong types', async () => {
+    let mode = 0;
+    const { client } = await start(() => {
+      mode++;
+      if (mode === 1) return { status: 200, body: { result: { clusters: null } } };
+      if (mode === 2) {
+        return { status: 200, body: { result: { namespaces: [], truncated: false, extra: 1 } } };
+      }
+      if (mode === 3) {
+        return {
+          status: 200,
+          body: { result: { workloads: [{ ...workload, replicas: '3' }], truncated: false } },
+        };
+      }
+      if (mode === 4) {
+        return {
+          status: 200,
+          body: { result: { pods: [{ ...pod, secret: 'x' }], truncated: false } },
+        };
+      }
+      if (mode === 5) {
+        return {
+          status: 200,
+          body: { result: { clusters: [{ name: 'a', server: 'https://x' }] } },
+        };
+      }
+      return {
+        status: 200,
+        body: { result: { kind: 'deployment', namespace: 'shop', name: 'web', replicas: 1, x: 1 } },
+      };
+    });
+    expect((await client.listKubernetesClusters(actor)).clusters).toEqual([]);
+    const bad = { code: 'upstream_error' };
+    await expect(client.listKubernetesNamespaces(actor, 'prod')).rejects.toMatchObject(bad);
+    await expect(
+      client.listKubernetesWorkloads(actor, 'prod', 'shop', 'deployment'),
+    ).rejects.toMatchObject(bad);
+    await expect(client.listKubernetesPods(actor, 'prod', 'shop')).rejects.toMatchObject(bad);
+    await expect(client.listKubernetesClusters(actor)).rejects.toMatchObject(bad);
+    await expect(
+      client.scaleKubernetesWorkload(actor, 'prod', 'shop', 'deployment', 'web', 1, TOKEN),
+    ).rejects.toMatchObject(bad);
+  });
+
+  it.each([
+    ['restart', undefined],
+    ['scale', 5],
+  ] as const)(
+    '%s: token request and action carry identical params; replicas is a number',
+    async (verb, replicas) => {
+      const { client, seen } = await start(({ path }) =>
+        path === 'POST /confirmations'
+          ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+          : {
+              status: 200,
+              body: {
+                result:
+                  verb === 'restart'
+                    ? {
+                        kind: 'statefulset',
+                        namespace: 'shop',
+                        name: 'db',
+                        restartedAt: '2026-01-01T00:00:00Z',
+                      }
+                    : { kind: 'statefulset', namespace: 'shop', name: 'db', replicas: 5 },
+              },
+            },
+      );
+      if (verb === 'restart') {
+        const { token } = await client.requestKubernetesRestartConfirmation(
+          actor,
+          'prod',
+          'shop',
+          'statefulset',
+          'db',
+        );
+        await client.restartKubernetesWorkload(actor, 'prod', 'shop', 'statefulset', 'db', token);
+      } else {
+        const { token } = await client.requestKubernetesScaleConfirmation(
+          actor,
+          'prod',
+          'shop',
+          'statefulset',
+          'db',
+          5,
+        );
+        await client.scaleKubernetesWorkload(actor, 'prod', 'shop', 'statefulset', 'db', 5, token);
+      }
+      expect(seen[0]).toMatchObject({
+        path: 'POST /confirmations',
+        body: { action: `k8s.workload.${verb}`, target: 'prod' },
+      });
+      expect(seen[1]?.body).toMatchObject({
+        action: `k8s.workload.${verb}`,
+        target: 'prod',
+        params: seen[0]?.body.params,
+        confirmationToken: TOKEN,
+      });
+      expect(seen[1]?.body.params).toEqual({
+        namespace: 'shop',
+        kind: 'statefulset',
+        name: 'db',
+        ...(replicas !== undefined ? { replicas } : {}),
+      });
+      if (replicas !== undefined) {
+        expect(typeof (seen[1]?.body.params as { replicas: unknown }).replicas).toBe('number');
+      }
+    },
+  );
+
+  it('rejects invalid values or a missing token before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: {} }));
+    const bad = [
+      client.listKubernetesNamespaces(actor, '_clusters'),
+      client.listKubernetesWorkloads(actor, 'prod', 'Shop', 'deployment'),
+      client.listKubernetesWorkloads(actor, 'prod', 'shop', 'pod'),
+      client.listKubernetesPods(actor, 'prod', '../x'),
+      client.requestKubernetesRestartConfirmation(actor, 'prod', 'shop', 'deployment', 'a/b'),
+      client.requestKubernetesScaleConfirmation(actor, 'prod', 'shop', 'daemonset', 'web', 1),
+      client.requestKubernetesScaleConfirmation(actor, 'prod', 'shop', 'deployment', 'web', 51),
+      client.requestKubernetesScaleConfirmation(actor, 'prod', 'shop', 'deployment', 'web', -1),
+      client.requestKubernetesScaleConfirmation(actor, 'prod', 'shop', 'deployment', 'web', 1.5),
+      client.restartKubernetesWorkload(actor, 'prod', 'shop', 'deployment', 'web', ''),
+      client.scaleKubernetesWorkload(actor, 'prod', 'shop', 'deployment', 'web', 1, ''),
+    ];
+    for (const promise of bad) {
+      await expect(promise).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it('never puts the token into an error', async () => {
+    const { client } = await start(() => ({
+      status: 409,
+      body: { error: { code: 'confirmation_invalid', message: TOKEN } },
+    }));
+    const error = await client
+      .restartKubernetesWorkload(actor, 'prod', 'shop', 'deployment', 'web', TOKEN)
+      .catch((e: unknown) => e as Error);
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    expect(JSON.stringify([(error as Error).message, error])).not.toContain(TOKEN);
+  });
+});
+
+describe('ExecutorClient wireguard actions', () => {
+  const actor = { id: 'user-6', role: 'operator' };
+  const AGENT = 'a'.repeat(32);
+  const KEY = Buffer.alloc(32, 7).toString('base64');
+  const PRIVATE = Buffer.alloc(32, 9).toString('base64');
+  const TOKEN = 'TOKEN-wg-77aa';
+  const added = {
+    interface: 'wg0',
+    publicKey: KEY,
+    allowedIps: ['10.8.0.2/32'],
+    privateKey: PRIVATE,
+    config: `[Interface]\nPrivateKey = ${PRIVATE}\n`,
+  };
+
+  it('reads interfaces and peers; the interface is sent along when given', async () => {
+    const { client, seen } = await start(({ body }) => ({
+      status: 200,
+      body: {
+        result:
+          body.action === 'wireguard.interface.list'
+            ? {
+                interfaces: [
+                  { name: 'wg0', publicKey: KEY, listenPort: 51820, fwmark: 0, peerCount: 1 },
+                ],
+              }
+            : {
+                interface: 'wg0',
+                peers: [
+                  {
+                    publicKey: KEY,
+                    endpoint: '',
+                    allowedIps: ['10.8.0.2/32'],
+                    latestHandshake: 0,
+                    transferRx: 1,
+                    transferTx: 2,
+                    persistentKeepalive: 0,
+                  },
+                ],
+              },
+      },
+    }));
+    expect((await client.listWireGuardInterfaces(actor, AGENT, 'wg0')).interfaces).toHaveLength(1);
+    expect((await client.listWireGuardPeers(actor, AGENT, 'wg0')).peers[0]?.publicKey).toBe(KEY);
+    expect(seen.map((s) => s.body)).toEqual([
+      {
+        user: 'user-6',
+        role: 'operator',
+        action: 'wireguard.interface.list',
+        target: AGENT,
+        params: { interface: 'wg0' },
+      },
+      {
+        user: 'user-6',
+        role: 'operator',
+        action: 'wireguard.peer.list',
+        target: AGENT,
+        params: { interface: 'wg0' },
+      },
+    ]);
+  });
+
+  it('rejects unknown fields and wrong types in the answers', async () => {
+    let mode = 0;
+    const { client } = await start(() => {
+      mode++;
+      if (mode === 1) return { status: 200, body: { result: { interfaces: [], extra: 1 } } };
+      if (mode === 2) return { status: 200, body: { result: { interface: 'wg0', peers: 'x' } } };
+      if (mode === 3) {
+        return { status: 200, body: { result: { ...added, presharedKey: 'x' } } };
+      }
+      return { status: 200, body: { result: { removed: false } } };
+    });
+    const bad = { code: 'upstream_error' };
+    await expect(client.listWireGuardInterfaces(actor, AGENT)).rejects.toMatchObject(bad);
+    await expect(client.listWireGuardPeers(actor, AGENT, 'wg0')).rejects.toMatchObject(bad);
+    await expect(
+      client.addWireGuardPeer(actor, AGENT, { interface: 'wg0', allowedIps: '10.8.0.2/32' }),
+    ).rejects.toMatchObject(bad);
+    await expect(client.removeWireGuardPeer(actor, AGENT, 'wg0', KEY, TOKEN)).rejects.toMatchObject(
+      bad,
+    );
+  });
+
+  it('add sends validated params and returns the secrets only to the caller', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: added } }));
+    const result = await client.addWireGuardPeer(actor, AGENT, {
+      interface: 'wg0',
+      allowedIps: '10.8.0.2/32,fd00::/64',
+      endpoint: 'vpn.example.com:51820',
+    });
+    expect(result.privateKey).toBe(PRIVATE);
+    expect(seen[0]?.body).toEqual({
+      user: 'user-6',
+      role: 'operator',
+      action: 'wireguard.peer.add',
+      target: AGENT,
+      params: {
+        interface: 'wg0',
+        allowedIps: '10.8.0.2/32,fd00::/64',
+        endpoint: 'vpn.example.com:51820',
+      },
+    });
+    // The data is intact (JSON for the caller), but formatting does not leak it.
+    expect(JSON.stringify(result)).toContain(PRIVATE);
+    for (const text of [String(result), `${String(result)}`, inspect(result, { depth: 5 })]) {
+      expect(text).not.toContain(PRIVATE);
+    }
+  });
+
+  it('add failures carry a fixed text without any result content', async () => {
+    const { client } = await start(() => ({ status: 200, body: { result: { ...added, x: 1 } } }));
+    const error = await client
+      .addWireGuardPeer(actor, AGENT, { interface: 'wg0', allowedIps: '10.8.0.2/32' })
+      .catch((e: unknown) => e as Error);
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    expect(JSON.stringify([(error as Error).message, error])).not.toContain(PRIVATE);
+  });
+
+  it('remove: token request and action carry identical params; the token only goes to the action', async () => {
+    const { client, seen } = await start(({ path }) =>
+      path === 'POST /confirmations'
+        ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+        : { status: 200, body: { result: { removed: true } } },
+    );
+    const { token } = await client.requestWireGuardPeerRemoveConfirmation(actor, AGENT, 'wg0', KEY);
+    expect(await client.removeWireGuardPeer(actor, AGENT, 'wg0', KEY, token)).toEqual({
+      removed: true,
+    });
+    expect(seen.map((s) => s.path)).toEqual(['POST /confirmations', 'POST /actions']);
+    expect(seen[0]?.body).toEqual({
+      user: 'user-6',
+      role: 'operator',
+      action: 'wireguard.peer.remove',
+      target: AGENT,
+      params: { interface: 'wg0', publicKey: KEY },
+    });
+    expect(seen[1]?.body).toMatchObject({
+      action: 'wireguard.peer.remove',
+      target: AGENT,
+      params: seen[0]?.body.params,
+      confirmationToken: TOKEN,
+    });
+  });
+
+  it('checks params before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: { result: added } }));
+    const invalid = { code: 'invalid_params' };
+    await expect(client.listWireGuardPeers(actor, AGENT, '../x')).rejects.toMatchObject(invalid);
+    await expect(client.listWireGuardPeers(actor, 'a/b', 'wg0')).rejects.toMatchObject(invalid);
+    await expect(
+      client.addWireGuardPeer(actor, AGENT, { interface: 'wg0', allowedIps: '0.0.0.0/0' }),
+    ).rejects.toMatchObject(invalid);
+    await expect(
+      client.addWireGuardPeer(actor, AGENT, {
+        interface: 'wg0',
+        allowedIps: '10.8.0.2/32',
+        endpoint: 'host:0',
+      }),
+    ).rejects.toMatchObject(invalid);
+    await expect(
+      client.requestWireGuardPeerRemoveConfirmation(actor, AGENT, 'wg0', 'short'),
+    ).rejects.toMatchObject(invalid);
+    await expect(client.removeWireGuardPeer(actor, AGENT, 'wg0', KEY, '')).rejects.toMatchObject(
+      invalid,
+    );
+    expect(seen).toEqual([]);
   });
 });

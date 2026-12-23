@@ -1,0 +1,22 @@
+{
+  "name": "@orvo/plugin-docker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Docker plugin: container actions through the core executor broker.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@orvo/plugin-sdk": "workspace:*",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "~6.0.3",
+    "vitest": "^5.0.0"
+  }
+}

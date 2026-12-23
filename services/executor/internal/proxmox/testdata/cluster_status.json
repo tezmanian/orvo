@@ -1,0 +1,6 @@
+{"data":[
+ {"type":"cluster","name":"homelab","id":"cluster","version":3,"nodes":3,"quorate":1},
+ {"type":"node","name":"pve1","id":"node/pve1","nodeid":1,"ip":"192.0.2.11","online":1,"local":1,"level":""},
+ {"type":"node","name":"pve2","id":"node/pve2","nodeid":2,"ip":"192.0.2.12","online":1,"local":0,"level":""},
+ {"type":"node","name":"pve3","id":"node/pve3","nodeid":3,"ip":"192.0.2.13","online":0,"local":0,"level":""}
+]}

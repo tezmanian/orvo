@@ -1,0 +1,26 @@
+{
+  "name": "@orvo/plugin-unifi",
+  "version": "0.1.0",
+  "private": true,
+  "description": "UniFi plugin: sites, devices and clients (all upstream access goes through the executor).",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@orvo/plugin-sdk": "workspace:*",
+    "@types/node": "^22.20.8",
+    "typescript": "~6.0.3",
+    "vitest": "^5.0.0"
+  },
+  "files": [
+    "dist",
+    "manifest.json"
+  ]
+}

@@ -371,7 +371,7 @@ func TestOnlyAllowedRequestsReachTheDaemon(t *testing.T) {
 	_, _ = run(d, "admin", ActionContainerInspect, "local", `{"id":"missing"}`)
 	_, _ = run(d, "admin", ActionContainerStart, "local", `{"id":"aaa111"}`)
 	for _, act := range []string{ActionContainerStop, ActionContainerRestart} {
-		tok := issueToken(t, d, act)
+		tok := issueToken(t, d, act, `{"id":"aaa111"}`)
 		_, _ = runWithToken(d, "admin", act, "local", `{"id":"aaa111"}`, tok)
 	}
 	_, reqs := f.seen()
@@ -426,10 +426,10 @@ func TestSourceMutatesOnlyThroughPost(t *testing.T) {
 	}
 }
 
-func issueToken(t *testing.T, d *action.Dispatcher, act string) string {
+func issueToken(t *testing.T, d *action.Dispatcher, act, params string) string {
 	t.Helper()
 	// The dispatcher has no public token API for tests; use HandleConfirmation.
-	body := `{"user":"u1","role":"operator","action":"` + act + `","target":"local"}`
+	body := `{"user":"u1","role":"operator","action":"` + act + `","target":"local","params":` + params + `}`
 	c, err := d.HandleConfirmation(context.Background(), strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
@@ -459,7 +459,7 @@ func TestStartStopRestart(t *testing.T) {
 		{ActionContainerRestart, "restart", "running", "?t=10"},
 	}
 	for _, tc := range cases {
-		res, err := runWithToken(d, "operator", tc.act, "local", `{"id":"web"}`, issueToken(t, d, tc.act))
+		res, err := runWithToken(d, "operator", tc.act, "local", `{"id":"web"}`, issueToken(t, d, tc.act, `{"id":"web"}`))
 		if err != nil {
 			t.Fatalf("%s: %v", tc.act, err)
 		}
@@ -488,7 +488,7 @@ func TestAlreadyInTargetStateIsSuccess(t *testing.T) {
 	if _, err := run(d, "operator", ActionContainerStart, "local", `{"id":"stopped"}`); err != nil {
 		t.Fatalf("start (304): %v", err)
 	}
-	tok := issueToken(t, d, ActionContainerStop)
+	tok := issueToken(t, d, ActionContainerStop, `{"id":"stopped"}`)
 	if _, err := runWithToken(d, "operator", ActionContainerStop, "local", `{"id":"stopped"}`, tok); err != nil {
 		t.Fatalf("stop (304): %v", err)
 	}
@@ -530,11 +530,11 @@ func TestStopRestartNeedConfirmation(t *testing.T) {
 		if act == ActionContainerRestart {
 			other = ActionContainerStop
 		}
-		_, err = runWithToken(d, "operator", act, "local", `{"id":"aaa111"}`, issueToken(t, d, other))
+		_, err = runWithToken(d, "operator", act, "local", `{"id":"aaa111"}`, issueToken(t, d, other, `{"id":"aaa111"}`))
 		wantCode(t, err, action.CodeConfirmationInvalid)
 
 		// Valid token: works once, reuse fails.
-		tok := issueToken(t, d, act)
+		tok := issueToken(t, d, act, `{"id":"aaa111"}`)
 		if _, err := runWithToken(d, "operator", act, "local", `{"id":"aaa111"}`, tok); err != nil {
 			t.Fatalf("%s with token: %v", act, err)
 		}
@@ -601,4 +601,16 @@ func TestVerbTimeoutExceedsStopGrace(t *testing.T) {
 	// A plain read still honours the short timeout.
 	_, err := c.HostInfo(context.Background())
 	wantCode(t, err, action.CodeUpstreamTimeout)
+}
+
+func TestTokenIsBoundToContainer(t *testing.T) {
+	d, f := setup(t)
+	for _, act := range []string{ActionContainerStop, ActionContainerRestart} {
+		tok := issueToken(t, d, act, `{"id":"aaa111"}`)
+		_, err := runWithToken(d, "operator", act, "local", `{"id":"web"}`, tok)
+		wantCode(t, err, action.CodeConfirmationInvalid)
+	}
+	if _, reqs := f.seen(); len(reqs) != 0 {
+		t.Fatalf("requests = %v, want none", reqs)
+	}
 }

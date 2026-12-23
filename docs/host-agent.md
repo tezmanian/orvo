@@ -2,8 +2,10 @@
 
 The host agent is a small Go program that runs on a host as a systemd service.
 It enrols once with a one-time token, then connects to the executor itself
-(mutual TLS, pull) and runs two fixed actions: `host.system.info` and
-`host.service.status` for an allowlist of systemd units. There is no generic
+(mutual TLS, pull) and runs a small set of fixed actions: `host.system.info` and
+`host.service.status` for an allowlist of systemd units, plus the
+WireGuard actions `wireguard.interface.list`, `wireguard.peer.list` (read-only),
+`wireguard.peer.add` and `wireguard.peer.remove`. There is no generic
 shell or command action. See [ADR 0013](decisions/0013-host-agent.md).
 
 ## Security model
@@ -106,6 +108,102 @@ second channel (for example the release notes, or a build you did yourself with
 - **Uninstall:** `systemctl disable --now orvo-agent`, remove the unit,
   `/usr/local/bin/orvo-agent`, `/etc/orvo-agent`, `/var/lib/orvo-agent` and the
   user `orvo-agent`; revoke the agent in Orvo.
+
+## WireGuard (optional)
+
+`wireguard.interface.list` and `wireguard.peer.list` read
+`/usr/bin/wg show <interface> dump` and return fixed, validated fields only.
+They need the package `wireguard-tools` (`/usr/bin/wg`). The installer prints a
+warning if `/usr/bin/wg` is missing; this does not stop the installation, the
+other actions work without it.
+
+- `wireguard.interface.list`: optional `interface`; without it every interface
+  in `wireguardInterfaces` is queried. Result per interface: `name`,
+  `publicKey`, `listenPort`, `fwmark` (0 = off), `peerCount`.
+- `wireguard.peer.list`: `interface` (required). Result: `interface` and
+  `peers`, each with `publicKey`, `endpoint` (empty = unknown), `allowedIps`,
+  `latestHandshake` (unix seconds, 0 = never), `transferRx`, `transferTx`,
+  `persistentKeepalive` (seconds, 0 = off).
+- `wireguard.peer.add`: `interface` and `allowedIps` (required, 1 to 8
+  canonical CIDRs, host bits zero, no default route), `endpoint` (optional
+  `host:port` for the client config). The agent creates the key pair itself
+  (X25519 from Go's `crypto/ecdh`, not `wg genkey`), appends a `[Peer]` section
+  with `PublicKey` and `AllowedIPs` to `<iface>.conf` and runs
+  `wg set <iface> peer <pubkey> allowed-ips <cidrs>`. The peer is live at once;
+  no `wg syncconf` and no interface restart is needed. Result: `interface`,
+  `publicKey`, `allowedIps`, `privateKey` and `config` (the client `.conf`,
+  also the input for a QR code). The client `Address` and its `AllowedIPs`
+  are the peer's `allowedIps`; adjust the routes in the client config if it
+  should send other traffic through the tunnel. `PersistentKeepalive = 25` is
+  added when an `endpoint` is given. DNS is not part of the config.
+- `wireguard.peer.remove` (destructive): `interface` and `publicKey`. Removes
+  the `[Peer]` section from `<iface>.conf` and runs
+  `wg set <iface> peer <pubkey> remove`. Needs a confirmation token that is
+  bound to the host, the interface and the public key (and the user).
+- **The private key appears exactly once**, in the answer to `wireguard.peer.add`.
+  It is never written to the server config (only public key and `AllowedIPs`),
+  never passed to `wg`, never logged, never part of an audit entry or an error
+  text, and not kept by the agent, the executor or the hub (no retry, no cached
+  job result; a result that cannot be delivered is dropped). If the answer is
+  lost (for example the 30 s job timeout of the executor passes after the peer
+  was created), the private key is gone: remove the peer and add it again.
+  Residual risk: Go strings cannot be wiped reliably, so copies of the key may
+  stay in process memory until the garbage collector reuses it. The agent wipes
+  the byte buffers it controls; the executor and the API pass the key on as a
+  string.
+- **Config file.** `<iface>.conf` in `/etc/wireguard` (`wireguardConfigDir` in
+  the agent configuration overrides the directory). The path is built from the
+  validated interface name only (and the allowlist applies), symlinks are
+  refused (`O_NOFOLLOW`). Editing is atomic: the previous version is saved as
+  `<iface>.conf.bak` (mode 0600), the new content is written to a temporary file
+  in the same directory (0600), synced, renamed over the config and the
+  directory is synced. Everything outside the added or removed `[Peer]` section
+  stays byte-identical (comments, `PostUp`, CRLF line endings). The parser
+  rejects anything unclear (unknown sections, a `[Peer]` without a single valid
+  `PublicKey`, stray lines, mixed line endings, NUL) instead of guessing. The
+  agent never calls `wg-quick save`. Comments above a removed `[Peer]` stay.
+- **Order and rollback.** add: validate, create key pair, read the server public
+  key from `wg show`, write the config (with backup), then `wg set`; remove:
+  validate, edit config, then `wg set ... remove`. If `wg set` fails, the old
+  config is written back. If that fails too, the error asks for a manual check
+  of the interface and `<iface>.conf` (a crash between the two steps leaves the
+  file and the running interface out of step in the same way).
+- Both actions write an audit entry with host, interface, public key and
+  allowed IPs only.
+- Private and preshared keys are read by `wg` but skipped by the parser; they
+  are never returned, logged or put into error messages.
+- The interface name must follow the Linux rules (1 to 15 characters of
+  `A-Za-z0-9_=+.-`, no leading `-`, not `.` or `..`). `wireguardInterfaces` in
+  the configuration is an optional allowlist; empty means any valid name.
+
+`wg` needs `CAP_NET_ADMIN` and netlink sockets, which the main unit does
+not grant (empty `CapabilityBoundingSet`). Run the installer with
+`--enable-wireguard` (optionally `--wg-interfaces wg0,wg1`) to write the drop-in
+`/etc/systemd/system/orvo-agent.service.d/wireguard.conf` with exactly
+`AmbientCapabilities=CAP_NET_ADMIN`, `CapabilityBoundingSet=CAP_NET_ADMIN`,
+`RestrictAddressFamilies=AF_NETLINK` and `ReadWritePaths=-/etc/wireguard`.
+This is a deliberate, narrow exception to the hardening of
+[ADR 0013](decisions/0013-host-agent.md) (no new ADR): the agent process then
+holds `CAP_NET_ADMIN`, and `ProtectSystem=strict` is lifted for
+`/etc/wireguard` only, because `wireguard.peer.add` and `wireguard.peer.remove`
+edit the interface config there. The only processes the agent can start are the
+fixed forms `wg show <iface> dump`, `wg set <iface> peer <pubkey> allowed-ips
+<cidrs>` and `wg set <iface> peer <pubkey> remove`; no argument form carries a
+private or preshared key. Without the flag the unit stays exactly as described
+below; remove the drop-in and run
+`systemctl daemon-reload && systemctl restart orvo-agent` to undo it.
+
+**File permissions are yours to set.** `/etc/wireguard` and its files are
+usually `root:root` with mode 0700/0600, so the unprivileged `orvo-agent` user
+cannot read or write them. The installer never changes these permissions. To use
+the peer actions, give the agent access yourself and as narrowly as possible,
+for example a group `orvo-wg` that owns `/etc/wireguard` and the `<iface>.conf`
+files with mode 0770 for the directory (needed to create the temporary file and
+the backup) and 0660 for the files, and add `orvo-agent` to that group (the
+unit needs `SupplementaryGroups=orvo-wg` in the drop-in). Never make the files
+world-readable: they contain the server private key. Because the agent
+replaces the file by rename, the new `<iface>.conf` is owned by `orvo-agent`
+with mode 0600. Without this access the actions fail with `action failed`.
 
 ## Hardening of the unit
 

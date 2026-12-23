@@ -10,7 +10,10 @@ import {
   invokeResultSchema,
   isCoreMethod,
   isPluginMethod,
+  isWireGuardEndpoint,
   parseMessage,
+  parseWireGuardAllowedIps,
+  resourceIdSchema,
 } from './protocol.js';
 
 describe('parseMessage', () => {
@@ -119,6 +122,345 @@ describe('invoke schemas', () => {
       { ...call, args: { id: '; rm' } },
     ]) {
       expect(executorInvokeParamsSchema.safeParse(bad).success, JSON.stringify(bad)).toBe(false);
+    }
+  });
+
+  describe('Proxmox actions', () => {
+    const base = { invokeId: 'i1', host: 'lab' };
+    const guest = { node: 'pve1', type: 'qemu', vmid: 101 };
+    const ok = (action: string, args: object) =>
+      executorInvokeParamsSchema.safeParse({ ...base, action, args }).success;
+
+    it('accepts the eight Proxmox actions with their args', () => {
+      expect(ok('proxmox.cluster.status', {})).toBe(true);
+      expect(ok('proxmox.node.list', {})).toBe(true);
+      expect(ok('proxmox.guest.list', {})).toBe(true);
+      expect(ok('proxmox.guest.list', { type: 'all', node: 'pve1' })).toBe(true);
+      for (const verb of ['status', 'start', 'shutdown', 'reboot', 'stop']) {
+        expect(ok(`proxmox.guest.${verb}`, guest), verb).toBe(true);
+      }
+    });
+
+    it('checks node, type and vmid bounds', () => {
+      for (const args of [
+        { ...guest, node: '' },
+        { ...guest, node: '-pve' },
+        { ...guest, node: 'pve/1' },
+        { ...guest, node: 'a'.repeat(64) },
+        { ...guest, type: 'vm' },
+        { ...guest, vmid: 99 },
+        { ...guest, vmid: 1_000_000_000 },
+        { ...guest, vmid: 1.5 },
+        { ...guest, vmid: '101' },
+      ]) {
+        expect(ok('proxmox.guest.start', args), JSON.stringify(args)).toBe(false);
+      }
+      expect(ok('proxmox.guest.start', { ...guest, vmid: 100 })).toBe(true);
+      expect(ok('proxmox.guest.start', { ...guest, vmid: 999_999_999 })).toBe(true);
+      expect(ok('proxmox.guest.start', { ...guest, node: 'a'.repeat(63) })).toBe(true);
+    });
+
+    it("allows type 'all' only for proxmox.guest.list", () => {
+      expect(ok('proxmox.guest.status', { ...guest, type: 'all' })).toBe(false);
+      expect(ok('proxmox.guest.stop', { ...guest, type: 'all' })).toBe(false);
+    });
+
+    it('rejects foreign families and unknown fields, and Proxmox fields elsewhere', () => {
+      expect(ok('proxmox.guest.status', { ...guest, id: 'c1' })).toBe(false);
+      expect(ok('proxmox.guest.status', { ...guest, site: 'default' })).toBe(false);
+      expect(ok('proxmox.guest.status', { ...guest, cmd: 'x' })).toBe(false);
+      expect(ok('docker.container.list', { node: 'pve1' })).toBe(false);
+      expect(ok('docker.container.start', { id: 'c1', vmid: 101 })).toBe(false);
+      expect(ok('unifi.site.list', { type: 'qemu' })).toBe(false);
+      expect(ok('proxmox.guest.nuke', guest)).toBe(false);
+    });
+  });
+
+  describe('UniFi actions', () => {
+    const base = { invokeId: 'i1', host: 'home' };
+    const mac = 'aa:bb:cc:dd:ee:01';
+
+    it('accepts the four UniFi actions with site/mac and lower-cases the mac', () => {
+      for (const [action, args] of [
+        ['unifi.site.list', {}],
+        ['unifi.device.list', { site: 'default' }],
+        ['unifi.client.list', { site: 'default' }],
+        ['unifi.device.restart', { site: 'default', mac }],
+      ] as const) {
+        expect(executorInvokeParamsSchema.safeParse({ ...base, action, args }).success).toBe(true);
+      }
+      const upper = executorInvokeParamsSchema.parse({
+        ...base,
+        action: 'unifi.device.restart',
+        args: { site: 'default', mac: 'AA:BB:CC:DD:EE:01' },
+      });
+      expect(upper.args.mac).toBe(mac);
+    });
+
+    it('rejects unknown fields, invalid site/mac and Docker fields', () => {
+      for (const [action, args] of [
+        ['unifi.device.list', { site: '../x' }],
+        ['unifi.device.list', { site: '' }],
+        ['unifi.device.restart', { site: 'default', mac: 'aabbccddee01' }],
+        ['unifi.device.restart', { site: 'default', mac: 'aa:bb:cc:dd:ee' }],
+        ['unifi.device.restart', { site: 'default', mac: 'zz:bb:cc:dd:ee:01' }],
+        ['unifi.device.list', { site: 'default', cmd: 'x' }],
+        ['unifi.device.list', { site: 'default', id: 'c1' }],
+        ['unifi.site.list', { all: true }],
+      ] as const) {
+        expect(
+          executorInvokeParamsSchema.safeParse({ ...base, action, args }).success,
+          JSON.stringify({ action, args }),
+        ).toBe(false);
+      }
+    });
+
+    it('rejects UniFi fields on Docker actions and keeps Docker calls unchanged', () => {
+      for (const args of [{ site: 'default' }, { id: 'c1', mac }]) {
+        expect(
+          executorInvokeParamsSchema.safeParse({ ...base, action: 'docker.container.start', args })
+            .success,
+        ).toBe(false);
+      }
+      expect(
+        executorInvokeParamsSchema.parse({
+          ...base,
+          action: 'docker.container.list',
+          args: { all: true },
+        }),
+      ).toEqual({ ...base, action: 'docker.container.list', args: { all: true } });
+      expect(
+        executorInvokeParamsSchema.parse({
+          ...base,
+          action: 'docker.container.inspect',
+          args: { id: 'c1' },
+        }),
+      ).toEqual({ ...base, action: 'docker.container.inspect', args: { id: 'c1' } });
+    });
+  });
+});
+
+describe('Kubernetes actions and resource ids', () => {
+  const base = { invokeId: 'i1', host: 'prod' };
+  const parse = (action: string, args: object) =>
+    executorInvokeParamsSchema.safeParse({ ...base, action, args });
+
+  it('accepts the six k8s actions with their args and not k8s.pod.logs', () => {
+    expect(parse('k8s.cluster.list', {}).success).toBe(true);
+    expect(parse('k8s.namespace.list', {}).success).toBe(true);
+    expect(parse('k8s.workload.list', { namespace: 'shop', kind: 'daemonset' }).success).toBe(true);
+    expect(parse('k8s.pod.list', { namespace: 'shop' }).success).toBe(true);
+    expect(
+      parse('k8s.workload.restart', { namespace: 'shop', kind: 'deployment', name: 'web.v1' })
+        .success,
+    ).toBe(true);
+    expect(
+      parse('k8s.workload.scale', {
+        namespace: 'shop',
+        kind: 'statefulset',
+        name: 'db',
+        replicas: 0,
+      }).success,
+    ).toBe(true);
+    expect(parse('k8s.pod.logs', { namespace: 'shop' }).success).toBe(false);
+    expect(parse('k8s.workload.exec', {}).success).toBe(false);
+  });
+
+  it('rejects malformed k8s args', () => {
+    for (const args of [
+      { namespace: 'Shop' },
+      { namespace: 'a'.repeat(64) },
+      { namespace: 'shop', kind: 'pod' },
+      { namespace: 'shop', name: '-x' },
+      { namespace: 'shop', name: 'a'.repeat(254) },
+      { namespace: 'shop', name: 'a..b' },
+      { namespace: 'shop', replicas: 1.5 },
+      { namespace: 'shop', replicas: '3' },
+      { namespace: 'shop', extra: 1 },
+    ]) {
+      expect(parse('k8s.workload.scale', args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  it('allows k8s fields only on k8s actions and other fields not on k8s actions', () => {
+    for (const action of [
+      'docker.container.list',
+      'unifi.site.list',
+      'proxmox.node.list',
+    ] as const) {
+      for (const args of [
+        { namespace: 'shop' },
+        { kind: 'deployment' },
+        { name: 'x' },
+        { replicas: 1 },
+      ]) {
+        expect(parse(action, args).success, `${action} ${JSON.stringify(args)}`).toBe(false);
+      }
+    }
+    for (const args of [
+      { id: 'c1' },
+      { all: true },
+      { site: 'default' },
+      { mac: 'aa:bb:cc:dd:ee:01' },
+      { node: 'pve1' },
+      { type: 'qemu' },
+      { vmid: 101 },
+    ]) {
+      expect(parse('k8s.workload.list', args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  it('accepts Kubernetes resource ids and keeps the old ids unchanged', () => {
+    const ok = (resourceId: string) =>
+      invokeParamsSchema.safeParse({
+        invokeId: 'abc',
+        action: 'restart',
+        resourceKind: 'kubernetes.workload',
+        resourceId,
+        input: {},
+      }).success;
+    expect(ok('prod:shop/deployment/web')).toBe(true);
+    expect(ok(`prod:shop/deployment/${'a'.repeat(253)}`)).toBe(true);
+    // Ids without `/` keep their old behaviour, including the limit of 100.
+    for (const id of ['local:abc', 'lab:pve1:qemu:101', 'ep:default:aa:bb:cc:dd:ee:01', 'a..b']) {
+      expect(ok(id), id).toBe(true);
+    }
+    expect(ok('a'.repeat(100))).toBe(true);
+    expect(ok('a'.repeat(101))).toBe(false);
+    for (const id of ['../x', 'a b', 'a\\b', 'a?b', 'a%2Fb', ':x', '-x', '']) {
+      expect(ok(id), id).toBe(false);
+    }
+  });
+
+  it('rejects dangerous slash forms', () => {
+    const ok = (resourceId: string) => resourceIdSchema.safeParse(resourceId).success;
+    for (const id of [
+      'a/../b',
+      'a/..',
+      '..',
+      'a//b',
+      '/a/b',
+      'a/b/',
+      'a/b/c/d',
+      'a/./b',
+      'a/b/c/',
+      `a:b/c/${'d'.repeat(300)}`,
+    ]) {
+      expect(ok(id), id).toBe(false);
+    }
+    expect(ok('a:b/c/d')).toBe(true);
+    expect(ok('a/b')).toBe(true);
+  });
+});
+
+describe('WireGuard actions and resource ids', () => {
+  const KEY = Buffer.alloc(32, 3).toString('base64');
+  const base = { invokeId: 'i1', host: 'a'.repeat(32) };
+  const parse = (action: string, args: object) =>
+    executorInvokeParamsSchema.safeParse({ ...base, action, args });
+
+  it('accepts the four actions with their args and no other wireguard action', () => {
+    expect(parse('wireguard.interface.list', {}).success).toBe(true);
+    expect(parse('wireguard.interface.list', { interface: 'wg0' }).success).toBe(true);
+    expect(parse('wireguard.peer.list', { interface: 'wg-0.x_1' }).success).toBe(true);
+    expect(
+      parse('wireguard.peer.add', {
+        interface: 'wg0',
+        allowedIps: '10.8.0.2/32,fd00::/64',
+        endpoint: '[2001:db8::1]:51820',
+      }).success,
+    ).toBe(true);
+    expect(parse('wireguard.peer.remove', { interface: 'wg0', publicKey: KEY }).success).toBe(true);
+    expect(parse('wireguard.peer.update', {}).success).toBe(false);
+    expect(parse('wireguard.config.get', {}).success).toBe(false);
+  });
+
+  it('rejects malformed args', () => {
+    for (const args of [
+      { interface: 'a/b' },
+      { interface: '..' },
+      { interface: '.' },
+      { interface: 'all' },
+      { interface: 'a'.repeat(16) },
+      { interface: 'wg=0' },
+      { interface: '-wg' },
+      { publicKey: KEY.slice(0, 43) },
+      { publicKey: `${KEY.slice(0, 42)}!=` },
+      { publicKey: `${'A'.repeat(42)}B=` },
+      { id: 'c1' },
+      { site: 'default' },
+      { node: 'pve1' },
+      { namespace: 'shop' },
+    ]) {
+      expect(parse('wireguard.peer.remove', args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  it('allows wireguard fields only on wireguard actions', () => {
+    for (const action of ['docker.container.list', 'unifi.site.list', 'k8s.namespace.list']) {
+      expect(parse(action, { interface: 'wg0' }).success, action).toBe(false);
+      expect(parse(action, { publicKey: KEY }).success, action).toBe(false);
+    }
+  });
+
+  it('parseWireGuardAllowedIps mirrors the executor', () => {
+    expect(parseWireGuardAllowedIps('10.8.0.0/24,fd00::/64')).toEqual(['10.8.0.0/24', 'fd00::/64']);
+    expect(parseWireGuardAllowedIps('10.8.0.2/32')).toEqual(['10.8.0.2/32']);
+    for (const bad of [
+      '0.0.0.0/0',
+      '::/0',
+      '10.8.0.2/24',
+      '10.8.0.2',
+      '10.8.0.2/33',
+      '010.8.0.2/32',
+      'FD00::/64',
+      'fd00:0:0::/64',
+      '::ffff:1.2.3.4/128',
+      '10.8.0.2/32,10.8.0.2/32',
+      '10.8.0.2/032',
+      Array.from({ length: 9 }, (_, i) => `10.8.0.${i}/32`).join(','),
+      '',
+    ]) {
+      expect(parseWireGuardAllowedIps(bad), bad).toBeUndefined();
+    }
+    expect(
+      parseWireGuardAllowedIps(Array.from({ length: 8 }, (_, i) => `10.8.0.${i}/32`).join(',')),
+    ).toHaveLength(8);
+  });
+
+  it('isWireGuardEndpoint accepts host:port with a valid port only', () => {
+    for (const ok of ['vpn.example.com:51820', '1.2.3.4:1', '[2001:db8::1]:65535']) {
+      expect(isWireGuardEndpoint(ok), ok).toBe(true);
+    }
+    for (const bad of [
+      'vpn:0',
+      'vpn:65536',
+      'vpn:051',
+      'vpn',
+      '2001:db8::1:51820',
+      'a..b:1',
+      ':1',
+      '[::1]',
+    ]) {
+      expect(isWireGuardEndpoint(bad), bad).toBe(false);
+    }
+  });
+
+  it('resource ids with a base64url key pass; existing ids are unchanged', () => {
+    const key = KEY.slice(0, 43).replace(/\+/g, '-').replace(/\//g, '_');
+    const agent = 'a'.repeat(32);
+    expect(resourceIdSchema.safeParse(`${agent}:wg0:${key}`).success).toBe(true);
+    expect(resourceIdSchema.safeParse(`${agent}:wg0`).success).toBe(true);
+    for (const id of [
+      'home:c1',
+      'home:default:aa:bb:cc:dd:ee:01',
+      'lab:pve1:qemu:101',
+      'prod:shop/deployment/web',
+    ]) {
+      expect(resourceIdSchema.safeParse(id).success, id).toBe(true);
+    }
+    for (const id of ['prod:shop/../web', 'prod:shop//web', 'a/b/c/d', `${agent}:wg0:${KEY}`]) {
+      expect(resourceIdSchema.safeParse(id).success, id).toBe(false);
     }
   });
 });

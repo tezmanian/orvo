@@ -11,7 +11,7 @@ export default async function DockerPage() {
   const session = await getSession();
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">Docker</h1>
+      <h1 className="text-2xl font-semibold">Workloads</h1>
       <DockerManager role={session?.role ?? null} />
     </div>
   );

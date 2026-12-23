@@ -5,6 +5,20 @@ import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { z } from 'zod';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.js';
+import {
+  K8S_KINDS,
+  K8S_MAX_NAME_LENGTH,
+  K8S_MAX_REPLICAS,
+  K8S_MIN_REPLICAS,
+  hostPattern,
+  isWireGuardEndpoint,
+  isWireGuardInterface,
+  isWireGuardKey,
+  k8sClusterPattern,
+  k8sNamePattern,
+  k8sNamespacePattern,
+  parseWireGuardAllowedIps,
+} from '../plugins/rpc/protocol.js';
 
 const REQUEST_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
@@ -206,6 +220,423 @@ export type DockerConfirmation = z.infer<typeof dockerConfirmationSchema>;
 /** Container actions that need a confirmation token (destructive, ADR 0009). */
 export type DestructiveContainerAction = 'stop' | 'restart';
 
+const nullableList = <T extends z.ZodType>(item: T) =>
+  z
+    .array(item)
+    .nullable()
+    .transform((v) => v ?? []);
+
+const unifiSiteListSchema = z.object({
+  sites: nullableList(z.object({ id: z.string(), name: z.string(), description: z.string() })),
+  truncated: z.boolean().optional(),
+});
+
+const unifiDeviceListSchema = z.object({
+  site: z.string(),
+  devices: nullableList(
+    z.object({
+      id: z.string(),
+      name: z.string(),
+      model: z.string(),
+      ip: z.string(),
+      mac: z.string(),
+      status: z.string(),
+      uptimeSeconds: z.number(),
+      firmware: z.string(),
+    }),
+  ),
+  truncated: z.boolean().optional(),
+});
+
+const unifiClientListSchema = z.object({
+  site: z.string(),
+  clients: nullableList(
+    z.object({
+      name: z.string(),
+      ip: z.string(),
+      mac: z.string(),
+      connection: z.enum(['wired', 'wireless']),
+      ssid: z.string().optional(),
+    }),
+  ),
+  truncated: z.boolean().optional(),
+});
+
+const unifiDeviceRestartResultSchema = z.object({
+  site: z.string(),
+  mac: z.string(),
+  action: z.string(),
+  state: z.string(),
+});
+
+export type UnifiSiteList = z.infer<typeof unifiSiteListSchema>;
+export type UnifiDeviceList = z.infer<typeof unifiDeviceListSchema>;
+export type UnifiClientList = z.infer<typeof unifiClientListSchema>;
+export type UnifiDeviceRestartResult = z.infer<typeof unifiDeviceRestartResultSchema>;
+
+const UNIFI_MAC_PATTERN = /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/;
+const UNIFI_SITE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * Lower-cases a MAC and checks the canonical form. Token request and action
+ * both go through this, so the executor hashes identical params (ADR 0009).
+ */
+function canonicalMac(mac: string): string {
+  const value = mac.toLowerCase();
+  if (!UNIFI_MAC_PATTERN.test(value)) throw new ExecutorActionError('invalid_params');
+  return value;
+}
+
+function checkedSite(site: string): string {
+  if (!UNIFI_SITE_PATTERN.test(site)) throw new ExecutorActionError('invalid_params');
+  return site;
+}
+
+const proxmoxClusterStatusSchema = z
+  .object({
+    name: z.string(),
+    clustered: z.boolean(),
+    quorate: z.boolean(),
+    nodes: nullableList(
+      z.object({ name: z.string(), online: z.boolean(), local: z.boolean() }).strict(),
+    ),
+  })
+  .strict();
+
+const proxmoxNodeListSchema = z
+  .object({
+    nodes: nullableList(
+      z
+        .object({
+          name: z.string(),
+          status: z.enum(['online', 'offline', 'unknown']),
+          cpu: z.number(),
+          maxcpu: z.number(),
+          mem: z.number(),
+          maxmem: z.number(),
+          uptimeSeconds: z.number(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+const proxmoxGuestTypeSchema = z.enum(['qemu', 'lxc']);
+const proxmoxGuestStatusValueSchema = z.enum([
+  'running',
+  'stopped',
+  'paused',
+  'suspended',
+  'unknown',
+]);
+
+const proxmoxGuestListSchema = z
+  .object({
+    guests: nullableList(
+      z
+        .object({
+          vmid: z.number(),
+          name: z.string(),
+          node: z.string(),
+          type: proxmoxGuestTypeSchema,
+          status: proxmoxGuestStatusValueSchema,
+          cpu: z.number(),
+          mem: z.number(),
+          maxmem: z.number(),
+          uptimeSeconds: z.number(),
+          template: z.boolean(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+const proxmoxGuestStatusSchema = z
+  .object({
+    vmid: z.number(),
+    name: z.string(),
+    node: z.string(),
+    type: proxmoxGuestTypeSchema,
+    status: proxmoxGuestStatusValueSchema,
+    cpu: z.number(),
+    cpus: z.number(),
+    mem: z.number(),
+    maxmem: z.number(),
+    uptimeSeconds: z.number(),
+  })
+  .strict();
+
+const proxmoxGuestPowerResultSchema = z
+  .object({
+    vmid: z.number(),
+    node: z.string(),
+    type: proxmoxGuestTypeSchema,
+    action: z.string(),
+    status: z.enum(['completed', 'already_in_target_state']),
+    upid: z.string().optional(),
+  })
+  .strict();
+
+export type ProxmoxClusterStatus = z.infer<typeof proxmoxClusterStatusSchema>;
+export type ProxmoxNodeList = z.infer<typeof proxmoxNodeListSchema>;
+export type ProxmoxGuestList = z.infer<typeof proxmoxGuestListSchema>;
+export type ProxmoxGuestStatus = z.infer<typeof proxmoxGuestStatusSchema>;
+export type ProxmoxGuestPowerResult = z.infer<typeof proxmoxGuestPowerResultSchema>;
+/** Power actions of a Proxmox guest; shutdown, reboot and stop need a confirmation token. */
+export type ProxmoxPowerAction = 'start' | 'shutdown' | 'reboot' | 'stop';
+export type ProxmoxDestructivePowerAction = Exclude<ProxmoxPowerAction, 'start'>;
+
+const PROXMOX_NODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/;
+const PROXMOX_MIN_VMID = 100;
+const PROXMOX_MAX_VMID = 999_999_999;
+
+/**
+ * Client timeout of a power action. The executor polls the Proxmox task for at
+ * most 20 s and ends the call after 25 s; the broker's invoke deadline is 30 s.
+ * 27 s lies in between, so the executor's own timeout answer arrives first.
+ */
+export const PROXMOX_POWER_TIMEOUT_MS = 27_000;
+
+function checkedNode(node: string): string {
+  if (!PROXMOX_NODE_PATTERN.test(node)) throw new ExecutorActionError('invalid_params');
+  return node;
+}
+
+function checkedType(type: string, allowAll = false): string {
+  if (type === 'qemu' || type === 'lxc' || (allowAll && type === 'all')) return type;
+  throw new ExecutorActionError('invalid_params');
+}
+
+function checkedVmid(vmid: number): number {
+  if (!Number.isInteger(vmid) || vmid < PROXMOX_MIN_VMID || vmid > PROXMOX_MAX_VMID) {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return vmid;
+}
+
+/**
+ * The params of a guest action. Token request and action both go through this,
+ * so the executor hashes identical params (ADR 0009); `vmid` is a number.
+ */
+function proxmoxGuestParams(node: string, type: string, vmid: number) {
+  return { node: checkedNode(node), type: checkedType(type), vmid: checkedVmid(vmid) };
+}
+
+const k8sClusterListSchema = z
+  .object({ clusters: nullableList(z.object({ name: z.string() }).strict()) })
+  .strict();
+
+const k8sNamespaceListSchema = z
+  .object({
+    namespaces: nullableList(
+      z.object({ name: z.string(), phase: z.string(), createdAt: z.string().optional() }).strict(),
+    ),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+const k8sWorkloadListSchema = z
+  .object({
+    workloads: nullableList(
+      z
+        .object({
+          name: z.string(),
+          namespace: z.string(),
+          kind: z.enum(K8S_KINDS),
+          replicas: z.number(),
+          ready: z.number(),
+          createdAt: z.string().optional(),
+        })
+        .strict(),
+    ),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+const k8sPodListSchema = z
+  .object({
+    pods: nullableList(
+      z
+        .object({
+          name: z.string(),
+          namespace: z.string(),
+          phase: z.string(),
+          node: z.string().optional(),
+          ready: z.number(),
+          containers: z.number(),
+          restarts: z.number(),
+          createdAt: z.string().optional(),
+        })
+        .strict(),
+    ),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+const k8sRestartResultSchema = z
+  .object({
+    kind: z.enum(K8S_KINDS),
+    namespace: z.string(),
+    name: z.string(),
+    restartedAt: z.string(),
+  })
+  .strict();
+
+const k8sScaleResultSchema = z
+  .object({
+    kind: z.enum(K8S_KINDS),
+    namespace: z.string(),
+    name: z.string(),
+    replicas: z.number(),
+  })
+  .strict();
+
+export type KubernetesClusterList = z.infer<typeof k8sClusterListSchema>;
+export type KubernetesNamespaceList = z.infer<typeof k8sNamespaceListSchema>;
+export type KubernetesWorkloadList = z.infer<typeof k8sWorkloadListSchema>;
+export type KubernetesPodList = z.infer<typeof k8sPodListSchema>;
+export type KubernetesRestartResult = z.infer<typeof k8sRestartResultSchema>;
+export type KubernetesScaleResult = z.infer<typeof k8sScaleResultSchema>;
+
+/**
+ * Fixed placeholder target of `k8s.cluster.list` (the executor's
+ * `ClusterListTarget`); never a valid cluster name.
+ */
+export const K8S_CLUSTER_LIST_TARGET = '_clusters';
+
+function checkedCluster(cluster: string): string {
+  if (!k8sClusterPattern.test(cluster)) throw new ExecutorActionError('invalid_params');
+  return cluster;
+}
+
+function checkedNamespace(namespace: string): string {
+  if (namespace.length > 63 || !k8sNamespacePattern.test(namespace)) {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return namespace;
+}
+
+function checkedKind(kind: string): (typeof K8S_KINDS)[number] {
+  const known = K8S_KINDS.find((k) => k === kind);
+  if (!known) throw new ExecutorActionError('invalid_params');
+  return known;
+}
+
+function checkedWorkloadName(name: string): string {
+  if (name.length > K8S_MAX_NAME_LENGTH || !k8sNamePattern.test(name)) {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return name;
+}
+
+function checkedReplicas(replicas: number): number {
+  if (!Number.isInteger(replicas) || replicas < K8S_MIN_REPLICAS || replicas > K8S_MAX_REPLICAS) {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return replicas;
+}
+
+/**
+ * The params of a workload restart or scale. Token request and action both go
+ * through this, so the executor hashes identical params (ADR 0009); `replicas`
+ * is a number. DaemonSets have no scale subresource.
+ */
+function k8sWorkloadParams(namespace: string, kind: string, name: string, replicas?: number) {
+  const checkedKindValue = checkedKind(kind);
+  if (replicas !== undefined && checkedKindValue === 'daemonset') {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return {
+    namespace: checkedNamespace(namespace),
+    kind: checkedKindValue,
+    name: checkedWorkloadName(name),
+    ...(replicas !== undefined ? { replicas: checkedReplicas(replicas) } : {}),
+  };
+}
+const wireguardInterfaceListSchema = z
+  .object({
+    interfaces: nullableList(
+      z
+        .object({
+          name: z.string(),
+          publicKey: z.string(),
+          listenPort: z.number(),
+          fwmark: z.number(),
+          peerCount: z.number(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+const wireguardPeerListSchema = z
+  .object({
+    interface: z.string(),
+    peers: nullableList(
+      z
+        .object({
+          publicKey: z.string(),
+          endpoint: z.string(),
+          allowedIps: nullableList(z.string()),
+          latestHandshake: z.number(),
+          transferRx: z.number(),
+          transferTx: z.number(),
+          persistentKeepalive: z.number(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+/** Result of `wireguard.peer.add`; `privateKey` and `config` are secrets. */
+const wireguardPeerAddedSchema = z
+  .object({
+    interface: z.string(),
+    publicKey: z.string(),
+    allowedIps: nullableList(z.string()),
+    privateKey: z.string().min(1),
+    config: z.string().min(1),
+  })
+  .strict();
+
+const wireguardPeerRemovedSchema = z.object({ removed: z.literal(true) }).strict();
+
+export type WireGuardInterfaceList = z.infer<typeof wireguardInterfaceListSchema>;
+export type WireGuardPeerList = z.infer<typeof wireguardPeerListSchema>;
+export type WireGuardPeerAdded = z.infer<typeof wireguardPeerAddedSchema>;
+export type WireGuardPeerRemoved = z.infer<typeof wireguardPeerRemovedSchema>;
+
+function checkedAgentId(agentId: string): string {
+  if (!hostPattern.test(agentId)) throw new ExecutorActionError('invalid_params');
+  return agentId;
+}
+
+function checkedInterface(iface: string): string {
+  if (!isWireGuardInterface(iface)) throw new ExecutorActionError('invalid_params');
+  return iface;
+}
+
+/**
+ * The params of a peer removal. Token request and action both go through this,
+ * so the executor hashes identical params (ADR 0009).
+ */
+function wireguardRemoveParams(iface: string, publicKey: string) {
+  if (!isWireGuardKey(publicKey)) throw new ExecutorActionError('invalid_params');
+  return { interface: checkedInterface(iface), publicKey };
+}
+
+/**
+ * Keeps a secret-bearing result out of accidental string formatting and
+ * `util.inspect` / `console.log` output. The properties are not enumerable, so
+ * the data itself (JSON, equality) is unchanged and still reaches the caller.
+ */
+function protectSecretResult<T extends object>(value: T): T {
+  const redact = { value: () => '[redacted secret result]', enumerable: false };
+  Object.defineProperty(value, 'toString', redact);
+  Object.defineProperty(value, Symbol.for('nodejs.util.inspect.custom'), redact);
+  return value;
+}
+
 /** Time to connect and receive the response headers of a stream; there is no overall timeout (the executor ends streams after 5 minutes). */
 const STREAM_CONNECT_TIMEOUT_MS = 10_000;
 /** Longest NDJSON line the client buffers (the executor splits log lines at 64 KiB). */
@@ -284,6 +715,8 @@ export class ExecutorActionError extends Error {
  */
 @Injectable()
 export class ExecutorClient implements OnModuleDestroy {
+  /** Overridable in tests only; see {@link PROXMOX_POWER_TIMEOUT_MS}. */
+  private readonly powerTimeoutMs: number = PROXMOX_POWER_TIMEOUT_MS;
   private readonly agent: Agent;
   private readonly origin: URL;
 
@@ -433,18 +866,21 @@ export class ExecutorClient implements OnModuleDestroy {
 
   /**
    * Requests a one-time confirmation token for a destructive container action.
-   * The executor binds it to user, action and target (the endpoint name, ADR 0011).
+   * The executor binds it to user, action, target (the endpoint name, ADR 0011)
+   * and the action params, so it is only valid for exactly this container.
    */
   async requestConfirmation(
     actor: ExecutorActor,
     action: DestructiveContainerAction,
     host: string,
+    id: string,
   ): Promise<DockerConfirmation> {
     const reply = await this.postJson('/confirmations', {
       user: actor.id,
       role: actor.role,
       action: `docker.container.${action}`,
       target: host,
+      params: { id },
     });
     return parseResult(dockerConfirmationSchema, reply);
   }
@@ -527,6 +963,457 @@ export class ExecutorClient implements OnModuleDestroy {
     return readLogFrames(req, res, signal);
   }
 
+  /** `unifi.site.list`; the target is the UniFi endpoint name. */
+  async listUnifiSites(actor: ExecutorActor, endpoint: string): Promise<UnifiSiteList> {
+    const result = await this.runAction(
+      actor,
+      'unifi.site.list',
+      endpoint,
+      undefined,
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(unifiSiteListSchema, result);
+  }
+
+  /** `unifi.device.list`; `site` is always sent explicitly (the executor would default it). */
+  async listUnifiDevices(
+    actor: ExecutorActor,
+    endpoint: string,
+    site: string,
+  ): Promise<UnifiDeviceList> {
+    const result = await this.runAction(
+      actor,
+      'unifi.device.list',
+      endpoint,
+      { site: checkedSite(site) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(unifiDeviceListSchema, result);
+  }
+
+  async listUnifiClients(
+    actor: ExecutorActor,
+    endpoint: string,
+    site: string,
+  ): Promise<UnifiClientList> {
+    const result = await this.runAction(
+      actor,
+      'unifi.client.list',
+      endpoint,
+      { site: checkedSite(site) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(unifiClientListSchema, result);
+  }
+
+  /**
+   * Requests a one-time confirmation token for `unifi.device.restart`. The
+   * params are exactly those of the action, so the executor's params digest
+   * matches.
+   */
+  async requestUnifiRestartConfirmation(
+    actor: ExecutorActor,
+    endpoint: string,
+    site: string,
+    mac: string,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: 'unifi.device.restart',
+      target: endpoint,
+      params: { site: checkedSite(site), mac: canonicalMac(mac) },
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async restartUnifiDevice(
+    actor: ExecutorActor,
+    endpoint: string,
+    site: string,
+    mac: string,
+    confirmationToken: string,
+  ): Promise<UnifiDeviceRestartResult> {
+    const result = await this.runAction(
+      actor,
+      'unifi.device.restart',
+      endpoint,
+      { site: checkedSite(site), mac: canonicalMac(mac) },
+      confirmationToken,
+    );
+    return parseResult(unifiDeviceRestartResultSchema, result);
+  }
+
+  /** `proxmox.cluster.status`; the target is the cluster name. */
+  async getProxmoxClusterStatus(
+    actor: ExecutorActor,
+    cluster: string,
+  ): Promise<ProxmoxClusterStatus> {
+    const result = await this.runAction(actor, 'proxmox.cluster.status', cluster);
+    return parseResult(proxmoxClusterStatusSchema, result);
+  }
+
+  async listProxmoxNodes(actor: ExecutorActor, cluster: string): Promise<ProxmoxNodeList> {
+    const result = await this.runAction(actor, 'proxmox.node.list', cluster);
+    return parseResult(proxmoxNodeListSchema, result);
+  }
+
+  async listProxmoxGuests(
+    actor: ExecutorActor,
+    cluster: string,
+    filter: { type?: string; node?: string } = {},
+  ): Promise<ProxmoxGuestList> {
+    const params = {
+      ...(filter.type !== undefined ? { type: checkedType(filter.type, true) } : {}),
+      ...(filter.node !== undefined ? { node: checkedNode(filter.node) } : {}),
+    };
+    const result = await this.runAction(
+      actor,
+      'proxmox.guest.list',
+      cluster,
+      Object.keys(params).length > 0 ? params : undefined,
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(proxmoxGuestListSchema, result);
+  }
+
+  async getProxmoxGuestStatus(
+    actor: ExecutorActor,
+    cluster: string,
+    node: string,
+    type: string,
+    vmid: number,
+  ): Promise<ProxmoxGuestStatus> {
+    const result = await this.runAction(
+      actor,
+      'proxmox.guest.status',
+      cluster,
+      proxmoxGuestParams(node, type, vmid),
+    );
+    return parseResult(proxmoxGuestStatusSchema, result);
+  }
+
+  /**
+   * Requests a one-time confirmation token for a destructive power action. The
+   * params are exactly those of the action, so the executor's params digest
+   * matches.
+   */
+  async requestProxmoxPowerConfirmation(
+    actor: ExecutorActor,
+    cluster: string,
+    action: ProxmoxDestructivePowerAction,
+    node: string,
+    type: string,
+    vmid: number,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: `proxmox.guest.${action}`,
+      target: cluster,
+      params: proxmoxGuestParams(node, type, vmid),
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async startProxmoxGuest(
+    actor: ExecutorActor,
+    cluster: string,
+    node: string,
+    type: string,
+    vmid: number,
+  ): Promise<ProxmoxGuestPowerResult> {
+    return await this.proxmoxPower(actor, cluster, 'start', node, type, vmid);
+  }
+
+  async shutdownProxmoxGuest(
+    actor: ExecutorActor,
+    cluster: string,
+    node: string,
+    type: string,
+    vmid: number,
+    confirmationToken: string,
+  ): Promise<ProxmoxGuestPowerResult> {
+    return await this.proxmoxPower(actor, cluster, 'shutdown', node, type, vmid, confirmationToken);
+  }
+
+  async rebootProxmoxGuest(
+    actor: ExecutorActor,
+    cluster: string,
+    node: string,
+    type: string,
+    vmid: number,
+    confirmationToken: string,
+  ): Promise<ProxmoxGuestPowerResult> {
+    return await this.proxmoxPower(actor, cluster, 'reboot', node, type, vmid, confirmationToken);
+  }
+
+  async stopProxmoxGuest(
+    actor: ExecutorActor,
+    cluster: string,
+    node: string,
+    type: string,
+    vmid: number,
+    confirmationToken: string,
+  ): Promise<ProxmoxGuestPowerResult> {
+    return await this.proxmoxPower(actor, cluster, 'stop', node, type, vmid, confirmationToken);
+  }
+
+  private async proxmoxPower(
+    actor: ExecutorActor,
+    cluster: string,
+    verb: ProxmoxPowerAction,
+    node: string,
+    type: string,
+    vmid: number,
+    confirmationToken?: string,
+  ): Promise<ProxmoxGuestPowerResult> {
+    if (verb !== 'start' && !confirmationToken) throw new ExecutorActionError('invalid_params');
+    const result = await this.runAction(
+      actor,
+      `proxmox.guest.${verb}`,
+      cluster,
+      proxmoxGuestParams(node, type, vmid),
+      confirmationToken,
+      undefined,
+      this.powerTimeoutMs,
+    );
+    return parseResult(proxmoxGuestPowerResultSchema, result);
+  }
+
+  /** `k8s.cluster.list`; names only. The target is the fixed placeholder, not a cluster. */
+  async listKubernetesClusters(actor: ExecutorActor): Promise<KubernetesClusterList> {
+    const result = await this.runAction(actor, 'k8s.cluster.list', K8S_CLUSTER_LIST_TARGET);
+    return parseResult(k8sClusterListSchema, result);
+  }
+
+  /** `k8s.namespace.list`; the target is the cluster name. */
+  async listKubernetesNamespaces(
+    actor: ExecutorActor,
+    cluster: string,
+  ): Promise<KubernetesNamespaceList> {
+    const result = await this.runAction(
+      actor,
+      'k8s.namespace.list',
+      checkedCluster(cluster),
+      undefined,
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(k8sNamespaceListSchema, result);
+  }
+
+  async listKubernetesWorkloads(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+  ): Promise<KubernetesWorkloadList> {
+    const result = await this.runAction(
+      actor,
+      'k8s.workload.list',
+      checkedCluster(cluster),
+      { namespace: checkedNamespace(namespace), kind: checkedKind(kind) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(k8sWorkloadListSchema, result);
+  }
+
+  async listKubernetesPods(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+  ): Promise<KubernetesPodList> {
+    const result = await this.runAction(
+      actor,
+      'k8s.pod.list',
+      checkedCluster(cluster),
+      { namespace: checkedNamespace(namespace) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(k8sPodListSchema, result);
+  }
+
+  /**
+   * Requests a one-time confirmation token for `k8s.workload.restart`. The
+   * params are exactly those of the action, so the executor's params digest
+   * matches.
+   */
+  async requestKubernetesRestartConfirmation(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+    name: string,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: 'k8s.workload.restart',
+      target: checkedCluster(cluster),
+      params: k8sWorkloadParams(namespace, kind, name),
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async restartKubernetesWorkload(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+    name: string,
+    confirmationToken: string,
+  ): Promise<KubernetesRestartResult> {
+    if (!confirmationToken) throw new ExecutorActionError('invalid_params');
+    const result = await this.runAction(
+      actor,
+      'k8s.workload.restart',
+      checkedCluster(cluster),
+      k8sWorkloadParams(namespace, kind, name),
+      confirmationToken,
+    );
+    return parseResult(k8sRestartResultSchema, result);
+  }
+
+  /** Token request for `k8s.workload.scale`; the params include `replicas` as a number. */
+  async requestKubernetesScaleConfirmation(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+    name: string,
+    replicas: number,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: 'k8s.workload.scale',
+      target: checkedCluster(cluster),
+      params: k8sWorkloadParams(namespace, kind, name, replicas),
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async scaleKubernetesWorkload(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+    name: string,
+    replicas: number,
+    confirmationToken: string,
+  ): Promise<KubernetesScaleResult> {
+    if (!confirmationToken) throw new ExecutorActionError('invalid_params');
+    const result = await this.runAction(
+      actor,
+      'k8s.workload.scale',
+      checkedCluster(cluster),
+      k8sWorkloadParams(namespace, kind, name, replicas),
+      confirmationToken,
+    );
+    return parseResult(k8sScaleResultSchema, result);
+  }
+
+  /** `wireguard.interface.list`; the target is the agent id, `iface` narrows the query. */
+  async listWireGuardInterfaces(
+    actor: ExecutorActor,
+    agentId: string,
+    iface?: string,
+  ): Promise<WireGuardInterfaceList> {
+    const result = await this.runAction(
+      actor,
+      'wireguard.interface.list',
+      checkedAgentId(agentId),
+      iface === undefined ? undefined : { interface: checkedInterface(iface) },
+    );
+    return parseResult(wireguardInterfaceListSchema, result);
+  }
+
+  /** `wireguard.peer.list`; public keys and counters only, never a private or preshared key. */
+  async listWireGuardPeers(
+    actor: ExecutorActor,
+    agentId: string,
+    iface: string,
+  ): Promise<WireGuardPeerList> {
+    const result = await this.runAction(
+      actor,
+      'wireguard.peer.list',
+      checkedAgentId(agentId),
+      { interface: checkedInterface(iface) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(wireguardPeerListSchema, result);
+  }
+
+  /**
+   * `wireguard.peer.add`. The result holds the one-time private key and client
+   * config: the client neither logs nor keeps it, and the returned object
+   * redacts itself in `toString` and `util.inspect` (see {@link protectSecretResult}).
+   */
+  async addWireGuardPeer(
+    actor: ExecutorActor,
+    agentId: string,
+    input: { interface: string; allowedIps: string; endpoint?: string },
+  ): Promise<WireGuardPeerAdded> {
+    const iface = checkedInterface(input.interface);
+    const allowed = parseWireGuardAllowedIps(input.allowedIps);
+    if (!allowed) throw new ExecutorActionError('invalid_params');
+    if (input.endpoint !== undefined && !isWireGuardEndpoint(input.endpoint)) {
+      throw new ExecutorActionError('invalid_params');
+    }
+    const result = await this.runAction(actor, 'wireguard.peer.add', checkedAgentId(agentId), {
+      interface: iface,
+      allowedIps: allowed.join(','),
+      ...(input.endpoint !== undefined ? { endpoint: input.endpoint } : {}),
+    });
+    return protectSecretResult(parseResult(wireguardPeerAddedSchema, result));
+  }
+
+  /**
+   * Token request for `wireguard.peer.remove`. The params come from the same
+   * function as the action's, so the executor's params digest matches (ADR 0009).
+   */
+  async requestWireGuardPeerRemoveConfirmation(
+    actor: ExecutorActor,
+    agentId: string,
+    iface: string,
+    publicKey: string,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: 'wireguard.peer.remove',
+      target: checkedAgentId(agentId),
+      params: wireguardRemoveParams(iface, publicKey),
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async removeWireGuardPeer(
+    actor: ExecutorActor,
+    agentId: string,
+    iface: string,
+    publicKey: string,
+    confirmationToken: string,
+  ): Promise<WireGuardPeerRemoved> {
+    if (!confirmationToken) throw new ExecutorActionError('invalid_params');
+    const result = await this.runAction(
+      actor,
+      'wireguard.peer.remove',
+      checkedAgentId(agentId),
+      wireguardRemoveParams(iface, publicKey),
+      confirmationToken,
+    );
+    return parseResult(wireguardPeerRemovedSchema, result);
+  }
+
   /** Lists entry metadata (never secrets). */
   async listCredentials(actor: ExecutorActor): Promise<CredentialMetadata[]> {
     const result = await this.runAction(actor, 'credentials.entry.list', 'all');
@@ -537,9 +1424,10 @@ export class ExecutorClient implements OnModuleDestroy {
     actor: ExecutorActor,
     action: string,
     target: string,
-    params?: Record<string, string | boolean>,
+    params?: Record<string, string | number | boolean>,
     confirmationToken?: string,
     maxResponseBytes?: number,
+    timeoutMs?: number,
   ): Promise<unknown> {
     const reply = await this.postJson(
       '/actions',
@@ -552,6 +1440,7 @@ export class ExecutorClient implements OnModuleDestroy {
         ...(confirmationToken ? { confirmationToken } : {}),
       },
       maxResponseBytes,
+      timeoutMs,
     );
     if (typeof reply !== 'object' || reply === null || !('result' in reply)) {
       throw new ExecutorActionError('upstream_error');
@@ -567,6 +1456,7 @@ export class ExecutorClient implements OnModuleDestroy {
     path: string,
     body: unknown,
     maxResponseBytes = MAX_RESPONSE_BYTES,
+    timeoutMs = REQUEST_TIMEOUT_MS,
   ): Promise<unknown> {
     const payload = Buffer.from(JSON.stringify(body), 'utf8');
     if (payload.length > MAX_REQUEST_BYTES) {
@@ -578,7 +1468,7 @@ export class ExecutorClient implements OnModuleDestroy {
         {
           method: 'POST',
           agent: this.agent,
-          timeout: REQUEST_TIMEOUT_MS,
+          timeout: timeoutMs,
           headers: { 'Content-Type': 'application/json', 'Content-Length': payload.length },
         },
         (res) => {

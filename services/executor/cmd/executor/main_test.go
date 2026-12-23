@@ -2,14 +2,19 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/tezmanian/orvo/services/executor/internal/action"
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
+	"github.com/tezmanian/orvo/services/executor/internal/proxmox"
+	"github.com/tezmanian/orvo/services/executor/internal/unifi"
 )
 
 func runCmd(args ...string) (int, string, string) {
@@ -130,5 +135,164 @@ func TestServeWithBadKeyFails(t *testing.T) {
 	}
 	if code, _, _ := runCmd("serve", "-data-dir", dir); code != 1 {
 		t.Fatalf("serve with short key = %d, want 1", code)
+	}
+}
+
+func TestInitIfMissingIsIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	exportDir := t.TempDir()
+	if code, _, e := runCmd("init", "-if-missing", "-san", "executor", "-data-dir", dir, "-export-dir", exportDir); code != 0 {
+		t.Fatalf("first init = %d: %s", code, e)
+	}
+	keyBefore := readFile(t, credstore.KeyPath(dir))
+	caBefore := readFile(t, filepath.Join(pki.PKIDir(dir), pki.CAKeyFile))
+	if err := os.Remove(filepath.Join(exportDir, pki.ClientKeyFile)); err != nil {
+		t.Fatal(err)
+	}
+
+	code, _, e := runCmd("init", "-if-missing", "-san", "executor", "-data-dir", dir, "-export-dir", exportDir)
+	if code != 0 {
+		t.Fatalf("second init = %d: %s", code, e)
+	}
+	if !bytes.Equal(keyBefore, readFile(t, credstore.KeyPath(dir))) {
+		t.Fatal("credential key was replaced")
+	}
+	if !bytes.Equal(caBefore, readFile(t, filepath.Join(pki.PKIDir(dir), pki.CAKeyFile))) {
+		t.Fatal("PKI was replaced")
+	}
+	// The export is refreshed from the existing PKI.
+	readFile(t, filepath.Join(exportDir, pki.ClientKeyFile))
+	if _, err := os.Stat(filepath.Join(exportDir, pki.CAKeyFile)); err == nil {
+		t.Fatal("CA key was exported")
+	}
+}
+
+func TestInitIfMissingRejectsForce(t *testing.T) {
+	if code, _, _ := runCmd("init", "-if-missing", "-force", "-data-dir", t.TempDir()); code != 2 {
+		t.Fatalf("init -if-missing -force = %d, want 2", code)
+	}
+}
+
+func newTestStore(t *testing.T, dir string) *credstore.Store {
+	t.Helper()
+	if code, _, e := runCmd("init", "-data-dir", dir); code != 0 {
+		t.Fatalf("init = %d: %s", code, e)
+	}
+	key, err := credstore.LoadKey(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := credstore.Open(dir, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
+func writeProxmoxConfig(t *testing.T, dir, credID string) {
+	t.Helper()
+	cfg := `{"clusters":[{"name":"lab","host":"pve.lan:8006","credentialId":"` + credID + `","fingerprintSha256":"` + strings.Repeat("ab", 32) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, proxmox.ConfigFile), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegisterProxmox(t *testing.T) {
+	t.Setenv(proxmox.ConfigEnv, "")
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	// No configuration file: no actions, no error.
+	dir := t.TempDir()
+	store := newTestStore(t, dir)
+	reg := action.NewRegistry()
+	if err := registerProxmox(reg, dir, store, logger); err != nil || len(reg.Names()) != 0 {
+		t.Fatalf("without config: err=%v actions=%v", err, reg.Names())
+	}
+
+	// Invalid configuration is a start-up error.
+	if err := os.WriteFile(filepath.Join(dir, proxmox.ConfigFile), []byte(`{"clusters":[{"name":"x"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := registerProxmox(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("invalid configuration accepted")
+	}
+
+	// Missing vault entry is a start-up error.
+	writeProxmoxConfig(t, dir, "missing-entry")
+	if err := registerProxmox(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("missing proxmox.token entry accepted")
+	}
+
+	// Entry of the wrong type is a start-up error.
+	wrong, err := store.Create(credstore.TypeDockerEndpoint, "docker", []byte("something"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProxmoxConfig(t, dir, wrong.ID)
+	if err := registerProxmox(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("wrong credential type accepted")
+	}
+
+	// Valid entry: the eight actions are registered; an unreachable cluster is
+	// not a start-up error.
+	const secret = "orvo@pve!monitor=3f2b8c1e-9d4a-4b7e-8a61-5c0d2e7f9a10"
+	meta, err := store.Create(credstore.TypeProxmoxToken, "pve", []byte(secret))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeProxmoxConfig(t, dir, meta.ID)
+	reg = action.NewRegistry()
+	if err := registerProxmox(reg, dir, store, logger); err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Names()) != 8 {
+		t.Errorf("actions = %v", reg.Names())
+	}
+}
+
+func TestRegisterUnifiMissingConfig(t *testing.T) {
+	t.Setenv(unifi.ConfigEnv, "")
+	reg := action.NewRegistry()
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	if err := registerUnifi(reg, t.TempDir(), nil, logger); err != nil {
+		t.Fatalf("missing file must not be an error: %v", err)
+	}
+	if len(reg.Names()) != 0 {
+		t.Errorf("actions registered without configuration: %v", reg.Names())
+	}
+	if !strings.Contains(logs.String(), "unifi actions are disabled") {
+		t.Errorf("missing info log: %s", logs.String())
+	}
+}
+
+func TestRegisterUnifiInvalidConfigFails(t *testing.T) {
+	t.Setenv(unifi.ConfigEnv, "")
+	dir := t.TempDir()
+	bad := `{"endpoints":[{"name":"main","url":"http://192.168.1.1","credential":"c","variant":"unifios","fingerprintSha256":"` + strings.Repeat("ab", 32) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, unifi.ConfigFile), []byte(bad), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	if err := registerUnifi(action.NewRegistry(), dir, nil, logger); err == nil {
+		t.Fatal("invalid configuration must be a start-up error")
+	}
+}
+
+func TestRegisterUnifiValidConfigRegistersActions(t *testing.T) {
+	t.Setenv(unifi.ConfigEnv, "")
+	dir := t.TempDir()
+	good := `{"endpoints":[{"name":"main","url":"https://192.168.1.1","credential":"c","variant":"unifios","fingerprintSha256":"` + strings.Repeat("ab", 32) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, unifi.ConfigFile), []byte(good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg := action.NewRegistry()
+	logger := slog.New(slog.NewJSONHandler(&bytes.Buffer{}, nil))
+	// The controller is never contacted at start-up.
+	if err := registerUnifi(reg, dir, nil, logger); err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Names()) != 4 {
+		t.Errorf("actions = %v", reg.Names())
 	}
 }

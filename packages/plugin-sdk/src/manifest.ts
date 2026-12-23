@@ -19,8 +19,19 @@ export const PERMISSIONS = [
   'network.manage',
 ] as const;
 
+/** Resource types matching the fixed sidebar sections. */
+export const RESOURCE_CATEGORIES = ['workload', 'host', 'network'] as const;
+
 export const resourceSchema = z
-  .object({ kind: identifier, label, description: z.string().max(300).optional() })
+  .object({
+    kind: identifier,
+    label,
+    description: z.string().max(300).optional(),
+    /** Places the resource in a core section, e.g. `workload` for Workloads. */
+    category: z.enum(RESOURCE_CATEGORIES).optional(),
+    /** Label of the source filter entry for this plugin's resources; requires `category`. */
+    sourceLabel: label.optional(),
+  })
   .strict();
 
 export const providesSchema = z
@@ -80,6 +91,10 @@ export const pluginManifestSchema = manifestObject.superRefine((m, ctx) => {
   const known = new Set([...own, ...foreign]);
   const requiredCaps = new Set(m.requires.map((r) => r.capability));
 
+  m.resources.forEach((r, i) => {
+    if (r.sourceLabel !== undefined && r.category === undefined)
+      add(['resources', i, 'sourceLabel'], "'sourceLabel' requires 'category'");
+  });
   for (const d of duplicates(m.resources.map((r) => r.kind)))
     add(['resources'], `duplicate resource kind '${d}'`);
   for (const d of duplicates(m.actions.map((a) => a.id)))
@@ -127,14 +142,27 @@ export const pluginManifestSchema = manifestObject.superRefine((m, ctx) => {
     }
     if (!known.has(v.resource))
       add(['ui', 'views', i, 'resource'], `unknown resource kind '${v.resource}'`);
+    if (v.type === 'logs') {
+      const action = m.actions.find((a) => a.id === v.action);
+      if (!action) add(['ui', 'views', i, 'action'], `unknown action '${v.action}'`);
+      else if (!action.targets.includes(v.resource))
+        add(
+          ['ui', 'views', i, 'action'],
+          `action '${v.action}' does not target resource kind '${v.resource}'`,
+        );
+      return;
+    }
     if (v.type === 'table')
       v.rowActions.forEach((a, j) => {
         if (!actionIds.has(a)) add(['ui', 'views', i, 'rowActions', j], `unknown action '${a}'`);
       });
   });
   const viewSet = new Set(viewIds);
+  const logViews = new Set(m.ui.views.filter((v) => v.type === 'logs').map((v) => v.id));
   m.ui.navigation.forEach((n, i) => {
     if (!viewSet.has(n.view)) add(['ui', 'navigation', i, 'view'], `unknown view '${n.view}'`);
+    else if (logViews.has(n.view))
+      add(['ui', 'navigation', i, 'view'], `logs view '${n.view}' cannot be a navigation entry`);
   });
 });
 

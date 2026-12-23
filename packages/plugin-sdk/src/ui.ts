@@ -53,10 +53,24 @@ export const formViewSchema = z
   })
   .strict();
 
+/** Log view; reachable from detail/row actions only, never from navigation. */
+export const logsViewSchema = z
+  .object({
+    type: z.literal('logs'),
+    id: identifier,
+    title: label,
+    /** Resource kind whose logs are shown. */
+    resource: identifier,
+    /** Id of the plugin's stream/log action; must target `resource`. */
+    action: identifier,
+  })
+  .strict();
+
 export const viewSchema = z.discriminatedUnion('type', [
   tableViewSchema,
   detailViewSchema,
   formViewSchema,
+  logsViewSchema,
 ]);
 
 export const navigationEntrySchema = z

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Syntax-checks the shell scripts, runs shellcheck (required when CI=true or
 # ORVO_REQUIRE_SHELLCHECK=1, otherwise skipped with a notice) and runs the
-# installer tests (local files only, no network).
+# installer and deployment policy tests (local files only, no network).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,3 +28,5 @@ fi
 
 bash scripts/test-check-shell.sh
 bash scripts/test-install-agent.sh
+bash scripts/test-deploy.sh
+bash scripts/test-deploy-scripts.sh

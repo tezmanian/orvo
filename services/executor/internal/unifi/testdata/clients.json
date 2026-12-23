@@ -1,0 +1,9 @@
+{
+  "meta": {"rc": "ok"},
+  "data": [
+    {"name": "Laptop", "hostname": "laptop-host", "ip": "192.168.1.50", "mac": "11:22:33:44:55:01", "is_wired": false,
+     "essid": "HomeNet", "x_iot_password": "wifi-secret", "tx_bytes": 123},
+    {"hostname": "nas", "ip": "192.168.1.60", "mac": "11:22:33:44:55:02", "is_wired": true, "essid": "ignored"},
+    {"mac": "11:22:33:44:55:03", "is_wired": false}
+  ]
+}

@@ -1,41 +1,51 @@
 import { describe, expect, it } from 'vitest';
-import { coreNavigation, isActive } from './navigation';
+import { coreNavigation, isActive, itemsIn } from './navigation';
+
+const byHref = (href: string) => coreNavigation.find((item) => item.href === href)!;
+
+describe('coreNavigation', () => {
+  it('has a fixed order and grouping by resource type', () => {
+    expect(itemsIn(coreNavigation, 'main').map((i) => i.label)).toEqual([
+      'Overview',
+      'Workloads',
+      'Hosts',
+      'Network',
+    ]);
+    expect(itemsIn(coreNavigation, 'bottom').map((i) => i.label)).toEqual(['Activity', 'Settings']);
+    expect(coreNavigation).toHaveLength(6);
+  });
+
+  it('has no plugin, Docker or Credentials entry', () => {
+    const hrefs = coreNavigation.map((item) => item.href);
+    expect(hrefs.some((href) => href.startsWith('/plugins'))).toBe(false);
+    expect(hrefs).not.toContain('/settings/credentials');
+    expect(hrefs).not.toContain('/settings/plugins');
+    expect(coreNavigation.map((item) => item.label)).not.toContain('Docker');
+    expect(coreNavigation.map((item) => item.label)).not.toContain('Credentials');
+  });
+});
 
 describe('isActive', () => {
-  const byHref = (href: string) => coreNavigation.find((item) => item.href === href)!;
   const overview = byHref('/');
-  const docker = byHref('/docker');
-  const plugins = byHref('/plugins');
+  const workloads = byHref('/docker');
   const settings = byHref('/settings');
-  const credentials = byHref('/settings/credentials');
 
   it('matches the root only exactly', () => {
     expect(isActive(overview, '/')).toBe(true);
-    expect(isActive(overview, '/plugins')).toBe(false);
-  });
-
-  it('matches nested routes', () => {
-    expect(isActive(plugins, '/plugins/tailscale')).toBe(true);
-    expect(isActive(plugins, '/pluginsx')).toBe(false);
-  });
-
-  it('has a Docker entry that matches nested routes only below /docker', () => {
-    expect(docker.label).toBe('Docker');
-    expect(isActive(docker, '/docker')).toBe(true);
-    expect(isActive(docker, '/docker/x')).toBe(true);
-    expect(isActive(docker, '/dockerx')).toBe(false);
+    expect(isActive(overview, '/settings/plugins')).toBe(false);
     expect(isActive(overview, '/docker')).toBe(false);
   });
 
-  it('lists Credentials below Settings', () => {
-    expect(coreNavigation.indexOf(credentials)).toBe(coreNavigation.indexOf(settings) + 1);
+  it('marks Workloads active below /docker only', () => {
+    expect(isActive(workloads, '/docker')).toBe(true);
+    expect(isActive(workloads, '/docker/x')).toBe(true);
+    expect(isActive(workloads, '/dockerx')).toBe(false);
   });
 
-  it('never marks Settings and Credentials active at the same time', () => {
+  it('marks Settings active for its sub pages', () => {
     expect(isActive(settings, '/settings')).toBe(true);
-    expect(isActive(credentials, '/settings')).toBe(false);
-    expect(isActive(settings, '/settings/credentials')).toBe(false);
-    expect(isActive(credentials, '/settings/credentials')).toBe(true);
-    expect(isActive(credentials, '/settings/credentialsx')).toBe(false);
+    expect(isActive(settings, '/settings/credentials')).toBe(true);
+    expect(isActive(settings, '/settings/plugins')).toBe(true);
+    expect(isActive(settings, '/settingsx')).toBe(false);
   });
 });

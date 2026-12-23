@@ -37,7 +37,7 @@ export function Dialog({
         event.preventDefault();
         onClose();
       }}
-      className="w-full max-w-md rounded-lg border bg-card p-6 text-card-foreground backdrop:bg-black/60"
+      className="w-full max-w-md rounded-panel border border-line bg-surface p-6 text-text backdrop:bg-backdrop"
     >
       {open ? (
         <div className="space-y-4">

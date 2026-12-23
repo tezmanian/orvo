@@ -4,6 +4,8 @@
 //	                        credential encryption key (existing ones are kept
 //	                        unless -force)
 //	executor rotate-client  issue a new API client certificate, revoke the old
+//	executor healthcheck    exit 0 if the local listener accepts TCP connections
+//	                        (container health checks; sends no request)
 //	executor serve          run the HTTPS server (default); with -agent-listener or
 //	                        ORVO_EXECUTOR_AGENT_ADDR also the host agent listener;
 //	                        refuses to start without a valid credential key
@@ -29,8 +31,11 @@ import (
 	"github.com/tezmanian/orvo/services/executor/internal/credactions"
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
 	"github.com/tezmanian/orvo/services/executor/internal/docker"
+	"github.com/tezmanian/orvo/services/executor/internal/kubernetes"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
+	"github.com/tezmanian/orvo/services/executor/internal/proxmox"
 	"github.com/tezmanian/orvo/services/executor/internal/server"
+	"github.com/tezmanian/orvo/services/executor/internal/unifi"
 )
 
 func main() {
@@ -47,10 +52,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runInit(args, stdout, stderr)
 	case "rotate-client":
 		return runRotateClient(args, stdout, stderr)
+	case "healthcheck":
+		return runHealthcheck(stderr)
 	case "serve":
 		return runServe(args, stderr)
 	default:
-		fmt.Fprintf(stderr, "unknown command %q; use init, rotate-client or serve\n", cmd)
+		fmt.Fprintf(stderr, "unknown command %q; use init, rotate-client, healthcheck or serve\n", cmd)
 		return 2
 	}
 }
@@ -97,6 +104,19 @@ func runServe(args []string, stderr io.Writer) int {
 	if err := registerDocker(registry, *dataDir, logger); err != nil {
 		// Invalid integration configuration is a start-up error, never a
 		// silent fallback.
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	if err := registerProxmox(registry, *dataDir, store, logger); err != nil {
+		// Invalid configuration or a missing vault entry is a start-up error.
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	if err := registerUnifi(registry, *dataDir, store, logger); err != nil {
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	if err := registerKubernetes(registry, store, *dataDir, logger); err != nil {
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
@@ -208,6 +228,70 @@ func registerDocker(reg *action.Registry, dataDir string, logger *slog.Logger) e
 		return err
 	}
 	logger.Info("docker actions registered", "endpoints", len(endpoints))
+	return nil
+}
+
+// registerProxmox loads the Proxmox cluster configuration and registers the
+// read-only Proxmox actions. A missing file means no Proxmox actions. An
+// invalid configuration or a missing or malformed proxmox.token vault entry
+// is a start-up error; an unreachable cluster is not (reported per action).
+// Only the number of clusters is logged.
+func registerProxmox(reg *action.Registry, dataDir string, secrets proxmox.SecretSource, logger *slog.Logger) error {
+	path := proxmox.ConfigPath(dataDir)
+	clusters, found, err := proxmox.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		logger.Info("no proxmox configuration found, proxmox actions are disabled", "path", path)
+		return nil
+	}
+	if err := proxmox.Register(reg, clusters, secrets); err != nil {
+		return err
+	}
+	logger.Info("proxmox actions registered", "clusters", len(clusters))
+	return nil
+}
+
+// registerUnifi loads the UniFi controller configuration and registers the
+// read actions. A missing file means no UniFi actions; an invalid file is a
+// start-up error. An unreachable controller is not a start-up error; it is
+// reported per action. Credentials are read from the store on demand.
+func registerUnifi(reg *action.Registry, dataDir string, secrets unifi.Secrets, logger *slog.Logger) error {
+	path := unifi.ConfigPath(dataDir)
+	endpoints, found, err := unifi.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		logger.Info("no unifi configuration found, unifi actions are disabled", "path", path)
+		return nil
+	}
+	if err := unifi.Register(reg, endpoints, secrets); err != nil {
+		return err
+	}
+	logger.Info("unifi actions registered", "endpoints", len(endpoints))
+	return nil
+}
+
+// registerKubernetes loads the cluster configuration (name -> credentialRef)
+// and registers the Kubernetes actions. A missing file means no Kubernetes
+// actions; an invalid file is a start-up error. Kubeconfigs are read from the
+// credential store per call, so an unreachable cluster is not a start-up error.
+func registerKubernetes(reg *action.Registry, store *credstore.Store, dataDir string, logger *slog.Logger) error {
+	path := kubernetes.ConfigPath(dataDir)
+	clusters, found, err := kubernetes.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		logger.Info("no kubernetes configuration found, kubernetes actions are disabled", "path", path)
+		return nil
+	}
+	if err := kubernetes.Register(reg, clusters, store); err != nil {
+		return err
+	}
+	logger.Info("kubernetes actions registered", "clusters", len(clusters))
 	return nil
 }
 

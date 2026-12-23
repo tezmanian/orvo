@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -29,6 +30,25 @@ func ValidUnit(name string) bool {
 	return !strings.HasPrefix(name, "-") && unitRE.MatchString(name)
 }
 
+// ValidIfname reports whether name is a valid Linux interface name: 1..15
+// bytes of [A-Za-z0-9_=+.-], not "." or "..", no leading "-" (so it can never
+// be read as an option), no "/", whitespace or control characters.
+func ValidIfname(name string) bool {
+	if len(name) < 1 || len(name) > 15 || name == "." || name == ".." || name[0] == '-' {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '_', c == '=', c == '+', c == '.', c == '-':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // Config is the content of the JSON configuration file.
 type Config struct {
 	// Executor is the https URL of the executor's agent listener.
@@ -38,6 +58,12 @@ type Config struct {
 	// Units is the allowlist for host.service.status. Empty = everything is
 	// rejected.
 	Units []string `json:"units"`
+	// WireGuardInterfaces is the optional allowlist for the wireguard.*
+	// actions. Empty = every syntactically valid interface name is allowed.
+	WireGuardInterfaces []string `json:"wireguardInterfaces"`
+	// WireGuardConfigDir is where <iface>.conf lives for wireguard.peer.add and
+	// wireguard.peer.remove (optional, default /etc/wireguard). Absolute path.
+	WireGuardConfigDir string `json:"wireguardConfigDir"`
 }
 
 // Load reads and validates the configuration file at path. It fails closed if
@@ -94,6 +120,19 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("config: duplicate unit %q", u)
 		}
 		seen[u] = true
+	}
+	seenIf := make(map[string]bool, len(c.WireGuardInterfaces))
+	for _, n := range c.WireGuardInterfaces {
+		if !ValidIfname(n) {
+			return nil, fmt.Errorf("config: invalid wireguard interface name %q", n)
+		}
+		if seenIf[n] {
+			return nil, fmt.Errorf("config: duplicate wireguard interface %q", n)
+		}
+		seenIf[n] = true
+	}
+	if c.WireGuardConfigDir != "" && (!filepath.IsAbs(c.WireGuardConfigDir) || filepath.Clean(c.WireGuardConfigDir) != c.WireGuardConfigDir) {
+		return nil, errors.New("config: wireguardConfigDir must be a clean absolute path")
 	}
 	return &c, nil
 }
