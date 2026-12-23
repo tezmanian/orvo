@@ -144,12 +144,31 @@ const invokeIdSchema = z
   .max(64)
   .regex(/^[A-Za-z0-9-]+$/);
 const identifierPattern = /^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/;
-/** Opaque, validated resource id (for Docker: `<host>:<container>`). */
+/**
+ * Longest resource id. Kubernetes ids (`<cluster>:<namespace>/<kind>/<name>`)
+ * can exceed the old limit of 100 characters; ids without `/` keep it.
+ */
+export const MAX_RESOURCE_ID_LENGTH = 300;
+
+/**
+ * Opaque, validated resource id (for Docker: `<host>:<container>`). `/` is
+ * allowed only as a separator of Kubernetes ids: at most three segments, none
+ * empty, none `.` or containing `..`. Ids without `/` are validated exactly as
+ * before (including the limit of 100 characters).
+ */
 export const resourceIdSchema = z
   .string()
   .min(1)
-  .max(100)
-  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/, 'invalid resource id');
+  .max(MAX_RESOURCE_ID_LENGTH)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/, 'invalid resource id')
+  .refine((id) => id.includes('/') || id.length <= 100, 'invalid resource id')
+  .refine((id) => {
+    if (!id.includes('/')) return true;
+    const segments = id.split('/');
+    return (
+      segments.length <= 3 && segments.every((s) => s !== '' && s !== '.' && !s.includes('..'))
+    );
+  }, 'invalid resource id');
 
 /** `plugin.invoke` params the core sends; `invokeId` is the correlation id of this call. */
 export const invokeParamsSchema = z
@@ -189,6 +208,13 @@ export const EXECUTOR_ACTIONS = [
   'proxmox.guest.shutdown',
   'proxmox.guest.reboot',
   'proxmox.guest.stop',
+  // k8s.pod.logs is a stream action (ADR 0011/0016) and deliberately not listed.
+  'k8s.cluster.list',
+  'k8s.namespace.list',
+  'k8s.workload.list',
+  'k8s.pod.list',
+  'k8s.workload.restart',
+  'k8s.workload.scale',
 ] as const;
 export type ExecutorAction = (typeof EXECUTOR_ACTIONS)[number];
 
@@ -205,11 +231,39 @@ export const proxmoxNodePattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,62}$/;
 export const PROXMOX_MIN_VMID = 100;
 export const PROXMOX_MAX_VMID = 999_999_999;
 
-const ARG_FIELDS = ['id', 'all', 'site', 'mac', 'node', 'type', 'vmid'] as const;
+/** Kubernetes namespace (DNS-1123 label) and object name (DNS-1123 subdomain); same patterns as the executor. */
+export const k8sNamespacePattern = /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
+export const k8sNamePattern =
+  /^[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)*$/;
+export const K8S_MAX_NAME_LENGTH = 253;
+/** Cluster name; same pattern as the executor. */
+export const k8sClusterPattern = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
+export const K8S_KINDS = ['deployment', 'statefulset', 'daemonset'] as const;
+/**
+ * Replica bounds of `k8s.workload.scale`, same as the executor. The broker
+ * checks them (not the schema), so a violation is an audited permission_denied.
+ */
+export const K8S_MIN_REPLICAS = 0;
+export const K8S_MAX_REPLICAS = 50;
+
+const ARG_FIELDS = [
+  'id',
+  'all',
+  'site',
+  'mac',
+  'node',
+  'type',
+  'vmid',
+  'namespace',
+  'kind',
+  'name',
+  'replicas',
+] as const;
 const ALLOWED_ARGS: Record<string, readonly (typeof ARG_FIELDS)[number][]> = {
   docker: ['id', 'all'],
   unifi: ['site', 'mac'],
   proxmox: ['node', 'type', 'vmid'],
+  k8s: ['namespace', 'kind', 'name', 'replicas'],
 };
 
 /**
@@ -217,7 +271,7 @@ const ALLOWED_ARGS: Record<string, readonly (typeof ARG_FIELDS)[number][]> = {
  * the actor comes from the invoke context, the plugin from the connection.
  * Which `args` fields are allowed depends on the action family: Docker actions
  * take `id`/`all` only, UniFi actions `site`/`mac` only, Proxmox actions
- * `node`/`type`/`vmid` only.
+ * `node`/`type`/`vmid` only, Kubernetes actions `namespace`/`kind`/`name`/`replicas` only.
  */
 export const executorInvokeParamsSchema = z
   .object({
@@ -237,6 +291,10 @@ export const executorInvokeParamsSchema = z
         node: z.string().regex(proxmoxNodePattern).optional(),
         type: z.enum(['qemu', 'lxc', 'all']).optional(),
         vmid: z.number().int().min(PROXMOX_MIN_VMID).max(PROXMOX_MAX_VMID).optional(),
+        namespace: z.string().max(63).regex(k8sNamespacePattern).optional(),
+        kind: z.enum(K8S_KINDS).optional(),
+        name: z.string().max(K8S_MAX_NAME_LENGTH).regex(k8sNamePattern).optional(),
+        replicas: z.number().int().optional(),
       })
       .strict()
       .default({}),

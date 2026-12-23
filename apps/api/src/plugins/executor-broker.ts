@@ -16,6 +16,13 @@ import {
   executorInvokeParamsSchema,
   isPluginMethod,
   macPattern,
+  K8S_KINDS,
+  K8S_MAX_NAME_LENGTH,
+  K8S_MAX_REPLICAS,
+  K8S_MIN_REPLICAS,
+  k8sClusterPattern,
+  k8sNamePattern,
+  k8sNamespacePattern,
   PROXMOX_MAX_VMID,
   PROXMOX_MIN_VMID,
   proxmoxNodePattern,
@@ -109,6 +116,50 @@ export function parseProxmoxResource(
   return { cluster, node, type, vmid };
 }
 
+/** Resource kinds of Kubernetes workloads and pods. */
+export const KUBERNETES_WORKLOAD_KIND = 'kubernetes.workload';
+export const KUBERNETES_POD_KIND = 'kubernetes.pod';
+
+type WorkloadKind = (typeof K8S_KINDS)[number];
+
+/**
+ * Splits `<cluster>:<namespace>/<middle>/<name>` and validates every part with
+ * the executor's patterns. The cluster has no colon, so the split is unambiguous.
+ */
+function parseKubernetesId(
+  id: string,
+): { cluster: string; namespace: string; middle: string; name: string } | undefined {
+  const colon = id.indexOf(':');
+  if (colon <= 0) return undefined;
+  const cluster = id.slice(0, colon);
+  const parts = id.slice(colon + 1).split('/');
+  if (parts.length !== 3) return undefined;
+  const [namespace, middle, name] = parts as [string, string, string];
+  if (!k8sClusterPattern.test(cluster)) return undefined;
+  if (namespace.length > 63 || !k8sNamespacePattern.test(namespace)) return undefined;
+  if (name.length > K8S_MAX_NAME_LENGTH || !k8sNamePattern.test(name)) return undefined;
+  return { cluster, namespace, middle, name };
+}
+
+/** `<cluster>:<namespace>/<kind>/<name>` with kind `deployment|statefulset|daemonset`. */
+export function parseKubernetesWorkloadResource(
+  id: string,
+): { cluster: string; namespace: string; kind: WorkloadKind; name: string } | undefined {
+  const parsed = parseKubernetesId(id);
+  const kind = K8S_KINDS.find((k) => k === parsed?.middle);
+  if (!parsed || !kind) return undefined;
+  return { cluster: parsed.cluster, namespace: parsed.namespace, kind, name: parsed.name };
+}
+
+/** `<cluster>:<namespace>/pod/<name>`. */
+export function parseKubernetesPodResource(
+  id: string,
+): { cluster: string; namespace: string; name: string } | undefined {
+  const parsed = parseKubernetesId(id);
+  if (!parsed || parsed.middle !== 'pod') return undefined;
+  return { cluster: parsed.cluster, namespace: parsed.namespace, name: parsed.name };
+}
+
 const WRITE_ACTIONS = new Set([
   'docker.container.start',
   'docker.container.stop',
@@ -118,6 +169,8 @@ const WRITE_ACTIONS = new Set([
   'proxmox.guest.shutdown',
   'proxmox.guest.reboot',
   'proxmox.guest.stop',
+  'k8s.workload.restart',
+  'k8s.workload.scale',
 ]);
 
 function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
@@ -225,6 +278,12 @@ export class ExecutorBroker {
     }
     if (context.resourceKind === UNIFI_DEVICE_KIND) return this.unifiRefusal(context, call);
     if (context.resourceKind === PROXMOX_GUEST_KIND) return this.proxmoxRefusal(context, call);
+    if (
+      context.resourceKind === KUBERNETES_WORKLOAD_KIND ||
+      context.resourceKind === KUBERNETES_POD_KIND
+    ) {
+      return this.kubernetesRefusal(context, call);
+    }
     if (context.resourceKind !== DOCKER_CONTAINER_KIND) return 'resource_without_host';
     const resource = parseDockerResource(context.resourceId);
     if (!resource) return 'resource_without_host';
@@ -302,6 +361,72 @@ export class ExecutorBroker {
     }
   }
 
+  /**
+   * Scope of a `kubernetes.workload` or `kubernetes.pod` resource: its cluster
+   * (cluster and namespace lists), its namespace (workload and pod lists) and,
+   * for writes, only the invoked workload itself.
+   */
+  private kubernetesRefusal(
+    context: InvokeContext,
+    call: ExecutorInvokeParams,
+  ): string | undefined {
+    const resource =
+      context.resourceKind === KUBERNETES_WORKLOAD_KIND
+        ? parseKubernetesWorkloadResource(context.resourceId)
+        : parseKubernetesPodResource(context.resourceId);
+    if (!resource) return 'resource_without_host';
+    // `k8s.pod.logs` is not in the allowlist at all (stream action, ADR 0011/0016).
+    if (!call.action.startsWith('k8s.')) return 'out_of_scope';
+    if (call.host !== resource.cluster) return 'out_of_scope';
+    const { namespace, kind, name, replicas } = call.args;
+    switch (call.action) {
+      case 'k8s.cluster.list':
+      case 'k8s.namespace.list':
+        return namespace !== undefined ||
+          kind !== undefined ||
+          name !== undefined ||
+          replicas !== undefined
+          ? 'invalid_args'
+          : undefined;
+      case 'k8s.workload.list':
+        // A missing namespace or kind is never guessed.
+        if (namespace === undefined || kind === undefined) return 'invalid_args';
+        if (name !== undefined || replicas !== undefined) return 'invalid_args';
+        return namespace === resource.namespace ? undefined : 'out_of_scope';
+      case 'k8s.pod.list':
+        if (namespace === undefined) return 'invalid_args';
+        if (kind !== undefined || name !== undefined || replicas !== undefined) {
+          return 'invalid_args';
+        }
+        return namespace === resource.namespace ? undefined : 'out_of_scope';
+      case 'k8s.workload.restart':
+      case 'k8s.workload.scale': {
+        // Writes only on the invoked workload; a pod resource has none.
+        if (context.resourceKind !== KUBERNETES_WORKLOAD_KIND) return 'out_of_scope';
+        const own = resource as { namespace: string; kind?: string; name: string };
+        if (namespace === undefined || kind === undefined || name === undefined) {
+          return 'invalid_args';
+        }
+        if (namespace !== own.namespace || kind !== own.kind || name !== own.name) {
+          return 'out_of_scope';
+        }
+        if (call.action === 'k8s.workload.restart') {
+          if (replicas !== undefined) return 'invalid_args';
+        } else if (
+          replicas === undefined ||
+          replicas < K8S_MIN_REPLICAS ||
+          replicas > K8S_MAX_REPLICAS ||
+          kind === 'daemonset'
+        ) {
+          return 'invalid_args';
+        }
+        return context.destructive && context.confirmed ? undefined : 'confirmation_missing';
+      }
+      default:
+        return 'out_of_scope';
+    }
+  }
+
   private async execute(context: InvokeContext, call: ExecutorInvokeParams): Promise<unknown> {
     const actor = context.actor;
     const id = call.args.id ?? '';
@@ -355,6 +480,58 @@ export class ExecutorBroker {
         return await this.executor.startProxmoxGuest(actor, call.host, node, type, vmid);
       case 'proxmox.guest.shutdown':
       case 'proxmox.guest.reboot':
+      case 'k8s.cluster.list':
+        return await this.executor.listKubernetesClusters(actor);
+      case 'k8s.namespace.list':
+        return await this.executor.listKubernetesNamespaces(actor, call.host);
+      case 'k8s.workload.list':
+        return await this.executor.listKubernetesWorkloads(
+          actor,
+          call.host,
+          call.args.namespace ?? '',
+          call.args.kind ?? '',
+        );
+      case 'k8s.pod.list':
+        return await this.executor.listKubernetesPods(actor, call.host, call.args.namespace ?? '');
+      case 'k8s.workload.restart': {
+        // The token goes straight to the executor, never to the plugin.
+        const { namespace = '', kind = '', name = '' } = call.args;
+        const { token } = await this.executor.requestKubernetesRestartConfirmation(
+          actor,
+          call.host,
+          namespace,
+          kind,
+          name,
+        );
+        return await this.executor.restartKubernetesWorkload(
+          actor,
+          call.host,
+          namespace,
+          kind,
+          name,
+          token,
+        );
+      }
+      case 'k8s.workload.scale': {
+        const { namespace = '', kind = '', name = '', replicas = -1 } = call.args;
+        const { token } = await this.executor.requestKubernetesScaleConfirmation(
+          actor,
+          call.host,
+          namespace,
+          kind,
+          name,
+          replicas,
+        );
+        return await this.executor.scaleKubernetesWorkload(
+          actor,
+          call.host,
+          namespace,
+          kind,
+          name,
+          replicas,
+          token,
+        );
+      }
       case 'proxmox.guest.stop': {
         // The token is fetched here and goes straight to the executor, never to the plugin.
         const verb = call.action.slice('proxmox.guest.'.length) as ProxmoxDestructivePowerAction;
@@ -427,6 +604,15 @@ export class ExecutorBroker {
                 ...(call.args.node !== undefined ? { node: call.args.node } : {}),
                 ...(call.args.type !== undefined ? { type: call.args.type } : {}),
                 ...(call.args.vmid !== undefined ? { vmid: call.args.vmid } : {}),
+              }
+            : {}),
+          ...(call.action.startsWith('k8s.')
+            ? {
+                cluster: call.host,
+                ...(call.args.namespace !== undefined ? { namespace: call.args.namespace } : {}),
+                ...(call.args.kind !== undefined ? { kind: call.args.kind } : {}),
+                ...(call.args.name !== undefined ? { name: call.args.name } : {}),
+                ...(call.args.replicas !== undefined ? { replicas: call.args.replicas } : {}),
               }
             : {}),
           ...(context

@@ -287,6 +287,14 @@ describe('ExecutorClient', () => {
             'rebootProxmoxGuest',
             'stopProxmoxGuest',
             'proxmoxPower',
+            'listKubernetesClusters',
+            'listKubernetesNamespaces',
+            'listKubernetesWorkloads',
+            'listKubernetesPods',
+            'requestKubernetesRestartConfirmation',
+            'restartKubernetesWorkload',
+            'requestKubernetesScaleConfirmation',
+            'scaleKubernetesWorkload',
           ].includes(m),
       ),
     ).toEqual([]);
@@ -1423,5 +1431,209 @@ describe('ExecutorClient proxmox actions', () => {
     ).rejects.toMatchObject({ code: 'upstream_timeout' });
     await new Promise((r) => setTimeout(r, 300));
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe('ExecutorClient kubernetes actions', () => {
+  const actor = { id: 'user-5', role: 'operator' };
+  const TOKEN = 'TOKEN-k8s-55ee';
+  const workload = {
+    name: 'web',
+    namespace: 'shop',
+    kind: 'deployment',
+    replicas: 3,
+    ready: 2,
+    createdAt: '2026-01-01T00:00:00Z',
+  };
+  const pod = {
+    name: 'web-1',
+    namespace: 'shop',
+    phase: 'Running',
+    node: 'n1',
+    ready: 1,
+    containers: 2,
+    restarts: 0,
+  };
+
+  it('reads clusters, namespaces, workloads and pods as the Go DTOs shape them', async () => {
+    const { client, seen } = await start(({ body }) => {
+      const result =
+        body.action === 'k8s.cluster.list'
+          ? { clusters: [{ name: 'prod' }] }
+          : body.action === 'k8s.namespace.list'
+            ? { namespaces: [{ name: 'shop', phase: 'Active' }], truncated: false }
+            : body.action === 'k8s.workload.list'
+              ? { workloads: [workload], truncated: true }
+              : { pods: [pod], truncated: false };
+      return { status: 200, body: { result } };
+    });
+    expect(await client.listKubernetesClusters(actor)).toEqual({ clusters: [{ name: 'prod' }] });
+    expect((await client.listKubernetesNamespaces(actor, 'prod')).namespaces).toHaveLength(1);
+    expect(await client.listKubernetesWorkloads(actor, 'prod', 'shop', 'deployment')).toEqual({
+      workloads: [workload],
+      truncated: true,
+    });
+    expect((await client.listKubernetesPods(actor, 'prod', 'shop')).pods[0]?.containers).toBe(2);
+    expect(seen.map((s) => s.body)).toEqual([
+      { user: 'user-5', role: 'operator', action: 'k8s.cluster.list', target: '_clusters' },
+      { user: 'user-5', role: 'operator', action: 'k8s.namespace.list', target: 'prod' },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'k8s.workload.list',
+        target: 'prod',
+        params: { namespace: 'shop', kind: 'deployment' },
+      },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'k8s.pod.list',
+        target: 'prod',
+        params: { namespace: 'shop' },
+      },
+    ]);
+  });
+
+  it('treats null lists as empty and rejects unknown fields and wrong types', async () => {
+    let mode = 0;
+    const { client } = await start(() => {
+      mode++;
+      if (mode === 1) return { status: 200, body: { result: { clusters: null } } };
+      if (mode === 2) {
+        return { status: 200, body: { result: { namespaces: [], truncated: false, extra: 1 } } };
+      }
+      if (mode === 3) {
+        return {
+          status: 200,
+          body: { result: { workloads: [{ ...workload, replicas: '3' }], truncated: false } },
+        };
+      }
+      if (mode === 4) {
+        return {
+          status: 200,
+          body: { result: { pods: [{ ...pod, secret: 'x' }], truncated: false } },
+        };
+      }
+      if (mode === 5) {
+        return {
+          status: 200,
+          body: { result: { clusters: [{ name: 'a', server: 'https://x' }] } },
+        };
+      }
+      return {
+        status: 200,
+        body: { result: { kind: 'deployment', namespace: 'shop', name: 'web', replicas: 1, x: 1 } },
+      };
+    });
+    expect((await client.listKubernetesClusters(actor)).clusters).toEqual([]);
+    const bad = { code: 'upstream_error' };
+    await expect(client.listKubernetesNamespaces(actor, 'prod')).rejects.toMatchObject(bad);
+    await expect(
+      client.listKubernetesWorkloads(actor, 'prod', 'shop', 'deployment'),
+    ).rejects.toMatchObject(bad);
+    await expect(client.listKubernetesPods(actor, 'prod', 'shop')).rejects.toMatchObject(bad);
+    await expect(client.listKubernetesClusters(actor)).rejects.toMatchObject(bad);
+    await expect(
+      client.scaleKubernetesWorkload(actor, 'prod', 'shop', 'deployment', 'web', 1, TOKEN),
+    ).rejects.toMatchObject(bad);
+  });
+
+  it.each([
+    ['restart', undefined],
+    ['scale', 5],
+  ] as const)(
+    '%s: token request and action carry identical params; replicas is a number',
+    async (verb, replicas) => {
+      const { client, seen } = await start(({ path }) =>
+        path === 'POST /confirmations'
+          ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+          : {
+              status: 200,
+              body: {
+                result:
+                  verb === 'restart'
+                    ? {
+                        kind: 'statefulset',
+                        namespace: 'shop',
+                        name: 'db',
+                        restartedAt: '2026-01-01T00:00:00Z',
+                      }
+                    : { kind: 'statefulset', namespace: 'shop', name: 'db', replicas: 5 },
+              },
+            },
+      );
+      if (verb === 'restart') {
+        const { token } = await client.requestKubernetesRestartConfirmation(
+          actor,
+          'prod',
+          'shop',
+          'statefulset',
+          'db',
+        );
+        await client.restartKubernetesWorkload(actor, 'prod', 'shop', 'statefulset', 'db', token);
+      } else {
+        const { token } = await client.requestKubernetesScaleConfirmation(
+          actor,
+          'prod',
+          'shop',
+          'statefulset',
+          'db',
+          5,
+        );
+        await client.scaleKubernetesWorkload(actor, 'prod', 'shop', 'statefulset', 'db', 5, token);
+      }
+      expect(seen[0]).toMatchObject({
+        path: 'POST /confirmations',
+        body: { action: `k8s.workload.${verb}`, target: 'prod' },
+      });
+      expect(seen[1]?.body).toMatchObject({
+        action: `k8s.workload.${verb}`,
+        target: 'prod',
+        params: seen[0]?.body.params,
+        confirmationToken: TOKEN,
+      });
+      expect(seen[1]?.body.params).toEqual({
+        namespace: 'shop',
+        kind: 'statefulset',
+        name: 'db',
+        ...(replicas !== undefined ? { replicas } : {}),
+      });
+      if (replicas !== undefined) {
+        expect(typeof (seen[1]?.body.params as { replicas: unknown }).replicas).toBe('number');
+      }
+    },
+  );
+
+  it('rejects invalid values or a missing token before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: {} }));
+    const bad = [
+      client.listKubernetesNamespaces(actor, '_clusters'),
+      client.listKubernetesWorkloads(actor, 'prod', 'Shop', 'deployment'),
+      client.listKubernetesWorkloads(actor, 'prod', 'shop', 'pod'),
+      client.listKubernetesPods(actor, 'prod', '../x'),
+      client.requestKubernetesRestartConfirmation(actor, 'prod', 'shop', 'deployment', 'a/b'),
+      client.requestKubernetesScaleConfirmation(actor, 'prod', 'shop', 'daemonset', 'web', 1),
+      client.requestKubernetesScaleConfirmation(actor, 'prod', 'shop', 'deployment', 'web', 51),
+      client.requestKubernetesScaleConfirmation(actor, 'prod', 'shop', 'deployment', 'web', -1),
+      client.requestKubernetesScaleConfirmation(actor, 'prod', 'shop', 'deployment', 'web', 1.5),
+      client.restartKubernetesWorkload(actor, 'prod', 'shop', 'deployment', 'web', ''),
+      client.scaleKubernetesWorkload(actor, 'prod', 'shop', 'deployment', 'web', 1, ''),
+    ];
+    for (const promise of bad) {
+      await expect(promise).rejects.toMatchObject({ code: 'invalid_params' });
+    }
+    expect(seen).toEqual([]);
+  });
+
+  it('never puts the token into an error', async () => {
+    const { client } = await start(() => ({
+      status: 409,
+      body: { error: { code: 'confirmation_invalid', message: TOKEN } },
+    }));
+    const error = await client
+      .restartKubernetesWorkload(actor, 'prod', 'shop', 'deployment', 'web', TOKEN)
+      .catch((e: unknown) => e as Error);
+    expect(error).toBeInstanceOf(ExecutorActionError);
+    expect(JSON.stringify([(error as Error).message, error])).not.toContain(TOKEN);
   });
 });
