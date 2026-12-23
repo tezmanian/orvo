@@ -14,14 +14,14 @@ const req = (method: string, params?: unknown) =>
   JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
 
 describe('rpc', () => {
-  it('answers the handshake with protocol 2', async () => {
+  it('answers the handshake with protocol 3', async () => {
     const { peer, out } = setup();
     await peer.handleLine(
-      req('core.handshake', { protocolVersion: 2, manifestVersion: 1, pluginId: 'unifi' }),
+      req('core.handshake', { protocolVersion: 3, manifestVersion: 1, pluginId: 'unifi' }),
     );
     expect(out[0]).toMatchObject({
       id: 1,
-      result: { protocolVersion: 2, manifestVersion: 1, pluginId: 'unifi' },
+      result: { protocolVersion: 3, manifestVersion: 1, pluginId: 'unifi' },
     });
   });
 

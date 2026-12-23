@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { handleInvoke } from './actions.js';
+import { handleInvoke, handleList } from './actions.js';
 import { DockerExecutorClient, type ExecutorCall } from './executor.js';
 import type { InvokeParams } from './protocol.js';
 
@@ -55,5 +55,57 @@ describe('handleInvoke', () => {
       code: -32603,
       message: 'Internal error',
     });
+  });
+});
+
+describe('handleList', () => {
+  const listParams = (filter?: { host?: string; all?: boolean }) => ({
+    invokeId: 'inv-1',
+    kind: 'docker.container',
+    ...(filter ? { filter } : {}),
+  });
+
+  it('maps containers to the manifest columns and prefixes ids with the host', async () => {
+    const caller = vi.fn(async () => ({
+      containers: [
+        {
+          id: 'abc123',
+          name: 'web',
+          image: 'nginx',
+          state: 'running',
+          status: 'Up 2 hours',
+          created: 'x',
+          ports: null,
+          labels: null,
+        },
+      ],
+    }));
+    await expect(
+      handleList(new DockerExecutorClient(caller), listParams({ host: 'h1', all: true })),
+    ).resolves.toEqual({
+      items: [
+        { id: 'h1:abc123', name: 'web', image: 'nginx', state: 'running', status: 'Up 2 hours' },
+      ],
+    });
+    expect(caller).toHaveBeenCalledWith({
+      invokeId: 'inv-1',
+      action: 'docker.container.list',
+      host: 'h1',
+      args: { all: true },
+    });
+  });
+
+  it('is empty without a host and calls nothing', async () => {
+    const { caller, client } = setup();
+    await expect(handleList(client, listParams())).resolves.toEqual({ items: [] });
+    expect(caller).not.toHaveBeenCalled();
+  });
+
+  it('rejects other resource kinds', async () => {
+    const { caller, client } = setup();
+    await expect(
+      handleList(client, { ...listParams({ host: 'h1' }), kind: 'docker.host' }),
+    ).rejects.toMatchObject({ name: 'PluginError' });
+    expect(caller).not.toHaveBeenCalled();
   });
 });

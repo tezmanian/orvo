@@ -3,6 +3,7 @@ import { AuditModule } from '../audit/audit.module.js';
 import { AuthModule } from '../auth/auth.module.js';
 import { CLOCK, systemClock } from '../auth/clock.js';
 import { DbModule } from '../db/db.module.js';
+import { LogStreamsModule } from '../streams/log-streams.module.js';
 import { ExecutorModule } from '../executor/executor.module.js';
 import { CapabilityRegistryService } from './capability-registry.service.js';
 import { ExecutorBroker } from './executor-broker.js';
@@ -19,6 +20,8 @@ import {
   PluginsController,
   ResourceActionsController,
 } from './plugins.controller.js';
+import { ResourceLogsController } from './resource-logs.controller.js';
+import { ResourceListService } from './resource-list.service.js';
 import { SCHEDULER, systemScheduler } from './scheduler.js';
 
 /**
@@ -27,8 +30,13 @@ import { SCHEDULER, systemScheduler } from './scheduler.js';
  * capability registry resolves their actions and the actions service invokes them.
  */
 @Module({
-  imports: [DbModule, AuthModule, AuditModule, ExecutorModule],
-  controllers: [PluginsController, PluginRegistryController, ResourceActionsController],
+  imports: [DbModule, AuthModule, AuditModule, ExecutorModule, LogStreamsModule],
+  controllers: [
+    PluginsController,
+    PluginRegistryController,
+    ResourceActionsController,
+    ResourceLogsController,
+  ],
   providers: [
     { provide: CLOCK, useValue: systemClock },
     { provide: SCHEDULER, useValue: systemScheduler },
@@ -39,6 +47,7 @@ import { SCHEDULER, systemScheduler } from './scheduler.js';
     CapabilityRegistryService,
     ExecutorBroker,
     PluginActionsService,
+    ResourceListService,
   ],
   exports: [
     PluginCatalogService,

@@ -5,9 +5,10 @@ import { z } from 'zod';
 /**
  * Core <-> plugin protocol version (ADR 0003). Bumped on incompatible changes.
  * Version 2 adds `plugin.invoke` (core -> plugin) and `core.executor.invoke`
- * (plugin -> core); the handshake rejects every other version.
+ * (plugin -> core); version 3 adds `plugin.resources.list` (core -> plugin).
+ * The handshake rejects every other version.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** Upper bound for one JSON-RPC message (one line), in bytes. */
 export const MAX_MESSAGE_BYTES = 64 * 1024;
@@ -28,6 +29,7 @@ export const CORE_METHODS = [
   'core.health',
   'core.shutdown',
   'plugin.invoke',
+  'plugin.resources.list',
 ] as const;
 export type CoreMethod = (typeof CORE_METHODS)[number];
 
@@ -190,6 +192,57 @@ export const invokeResultSchema = z
   .refine((value) => JSON.stringify(value).length <= MAX_INVOKE_RESULT_BYTES, 'result too large');
 export type InvokeResult = z.infer<typeof invokeResultSchema>;
 
+/** Upper bound of one `plugin.resources.list` result (serialised). */
+export const MAX_RESOURCE_LIST_BYTES = 32 * 1024;
+/** Longest scalar string value of a listed field; longer values are rejected. */
+export const MAX_RESOURCE_FIELD_LENGTH = 500;
+/** Most items one list may contain. */
+export const MAX_RESOURCE_LIST_ITEMS = 500;
+
+/**
+ * Filter of a resource list: a closed set of keys with bounded values. The
+ * plugin decides what a key means; the core never forwards anything else.
+ */
+export const resourceFilterSchema = z
+  .object({
+    host: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/)
+      .optional(),
+    all: z.boolean().optional(),
+  })
+  .strict();
+export type ResourceFilter = z.infer<typeof resourceFilterSchema>;
+
+/** `plugin.resources.list` params the core sends; `invokeId` correlates executor calls. */
+export const listParamsSchema = z
+  .object({
+    invokeId: invokeIdSchema,
+    kind: z.string().min(1).max(64).regex(identifierPattern),
+    filter: resourceFilterSchema.optional(),
+  })
+  .strict();
+export type ListParams = z.infer<typeof listParamsSchema>;
+
+/**
+ * `plugin.resources.list` result shape: items with an `id` and free-named
+ * scalar fields, at most {@link MAX_RESOURCE_LIST_BYTES}. The core narrows the
+ * fields to the manifest's table columns afterwards (resource-list.service.ts).
+ */
+export const listResultSchema = z
+  .object({
+    items: z
+      .array(
+        z
+          .object({ id: resourceIdSchema })
+          .catchall(z.union([z.string(), z.number(), z.boolean(), z.null()])),
+      )
+      .max(MAX_RESOURCE_LIST_ITEMS),
+  })
+  .strict()
+  .refine((value) => JSON.stringify(value).length <= MAX_RESOURCE_LIST_BYTES, 'result too large');
+export type ListResult = z.infer<typeof listResultSchema>;
+
 /** The fixed executor actions a plugin may ask for. No generic action, no arbitrary request. */
 export const EXECUTOR_ACTIONS = [
   'docker.container.list',
@@ -222,6 +275,27 @@ export const EXECUTOR_ACTIONS = [
   'wireguard.peer.remove',
 ] as const;
 export type ExecutorAction = (typeof EXECUTOR_ACTIONS)[number];
+
+/**
+ * Actions that never change anything: the only ones `core.executor.invoke`
+ * accepts inside a read-only context (`plugin.resources.list`). An explicit
+ * list, not a name pattern: a new action is refused there until added here.
+ */
+export const READ_ONLY_EXECUTOR_ACTIONS: ReadonlySet<ExecutorAction> = new Set<ExecutorAction>([
+  'docker.container.list',
+  'unifi.site.list',
+  'unifi.device.list',
+  'unifi.client.list',
+  'proxmox.cluster.status',
+  'proxmox.node.list',
+  'proxmox.guest.list',
+  'k8s.cluster.list',
+  'k8s.namespace.list',
+  'k8s.workload.list',
+  'k8s.pod.list',
+  'wireguard.interface.list',
+  'wireguard.peer.list',
+]);
 
 export const hostPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const containerPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;

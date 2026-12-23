@@ -191,6 +191,24 @@ describe('rejections (each one is audited, none reaches the plugin)', () => {
   });
 });
 
+describe('disabled plugins', () => {
+  it('offer no actions and cannot be invoked, with an audited 404', async () => {
+    await s.catalog.disable('consumer');
+    await s.time.flush();
+    expect(await s.actions.actionsFor('fake.box', 'box1')).toEqual([]);
+    expect(await failure(invoke(operator, 'always', {}))).toEqual({
+      status: 404,
+      code: 'action_not_found',
+    });
+    expect((await audits()).at(-1)).toMatchObject({
+      actor: 'u-op',
+      outcome: 'failure',
+      details: { reason: 'action_not_found' },
+    });
+    expect(s.spawner.last('consumer').requests).not.toContain('plugin.invoke');
+  });
+});
+
 describe('failures after the checks', () => {
   it('answers 503 if the plugin stopped in between', async () => {
     vi.spyOn(s.supervisor, 'invoke').mockRejectedValue(new PluginInvokeError('plugin_unavailable'));

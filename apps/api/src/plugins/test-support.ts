@@ -11,6 +11,7 @@ import { type ExecutorClient } from '../executor/executor.client.js';
 import { CapabilityRegistryService } from './capability-registry.service.js';
 import { ExecutorBroker } from './executor-broker.js';
 import { PluginActionsService } from './plugin-actions.service.js';
+import { ResourceListService } from './resource-list.service.js';
 import { PluginCatalogService } from './plugin-catalog.service.js';
 import { DEFAULT_SUPERVISOR_CONFIG, PluginSupervisorService } from './plugin-supervisor.service.js';
 import {
@@ -19,7 +20,7 @@ import {
   type PluginSpawner,
   type PluginSpawnSpec,
 } from './plugin-process.js';
-import { type InvokeParams, PROTOCOL_VERSION } from './rpc/protocol.js';
+import { type InvokeParams, type ListParams, PROTOCOL_VERSION } from './rpc/protocol.js';
 import { type RpcChannel } from './rpc/transport.js';
 import { type Scheduler, type TimerHandle } from './scheduler.js';
 
@@ -186,6 +187,8 @@ export interface FakeBehavior {
    * real plugin; a rejection answers with a JSON-RPC error, `'hang'` never answers.
    */
   invoke: 'hang' | ((params: InvokeParams, core: CoreCall) => Promise<unknown>);
+  /** Answer to `plugin.resources.list`; same rules as `invoke`. */
+  list: 'hang' | ((params: ListParams, core: CoreCall) => Promise<unknown>);
 }
 
 /** What a fake plugin sees when it calls the core: the result or the JSON-RPC error. */
@@ -203,6 +206,7 @@ export const healthyBehavior = (
   ignoreShutdown: false,
   ignoreTerm: false,
   invoke: () => Promise.resolve({ data: { ok: true } }),
+  list: () => Promise.resolve({ items: [] }),
   ...over,
 });
 
@@ -314,6 +318,19 @@ export class FakePluginProcess implements PluginProcess {
       const run = b.invoke;
       if (run === 'hang') return;
       const params = (message as unknown as { params: InvokeParams }).params;
+      run(params, (method, p) => this.callCore(method, p)).then(reply, (error: unknown) =>
+        this.channel.fromPlugin(
+          JSON.stringify({
+            jsonrpc: '2.0',
+            id: message.id,
+            error: { code: -32000, message: error instanceof Error ? error.message : 'failed' },
+          }) + '\n',
+        ),
+      );
+    } else if (message.method === 'plugin.resources.list') {
+      const run = b.list;
+      if (run === 'hang') return;
+      const params = (message as unknown as { params: ListParams }).params;
       run(params, (method, p) => this.callCore(method, p)).then(reply, (error: unknown) =>
         this.channel.fromPlugin(
           JSON.stringify({
@@ -612,6 +629,14 @@ export class PluginStack {
     this.time,
   );
 
+  readonly resources = new ResourceListService(
+    this.registry,
+    this.catalog,
+    this.supervisor,
+    this.broker,
+    this.time,
+  );
+
   /** Writes manifests, scans and starts the services (like module init). */
   async start(manifests: Record<string, unknown>): Promise<this> {
     for (const [dir, manifest] of Object.entries(manifests)) this.fixture.write(dir, manifest);
@@ -662,3 +687,43 @@ export class PluginStack {
     this.fixture.cleanup();
   }
 }
+
+/**
+ * Fake plugin that lists `fake.item` resources (table columns name, state) and
+ * provides `container.logs` on a kind the core can stream (`docker.container`).
+ */
+export const listerManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-lister',
+  name: 'Fake lister',
+  version: '0.1.0',
+  resources: [
+    { kind: 'fake.item', label: 'Item' },
+    { kind: 'docker.container', label: 'Container' },
+  ],
+  provides: [{ capability: 'container.logs', resources: ['docker.container'] }],
+  permissions: ['resources.read', 'executor.invoke'],
+  ui: {
+    navigation: [{ id: 'items', label: 'Items', icon: 'box', view: 'items' }],
+    views: [
+      {
+        type: 'table',
+        id: 'items',
+        title: 'Items',
+        resource: 'fake.item',
+        columns: [
+          { field: 'name', label: 'Name' },
+          { field: 'state', label: 'State' },
+        ],
+      },
+      {
+        type: 'table',
+        id: 'containers',
+        title: 'Containers',
+        resource: 'docker.container',
+        columns: [{ field: 'name', label: 'Name' }],
+      },
+    ],
+  },
+  ...over,
+});

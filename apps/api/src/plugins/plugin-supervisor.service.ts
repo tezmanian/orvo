@@ -24,6 +24,9 @@ import {
   MAX_MESSAGE_BYTES,
   healthResultSchema,
   invokeResultSchema,
+  type ListParams,
+  type ListResult,
+  listResultSchema,
 } from './rpc/protocol.js';
 import { RpcError, RpcTransport, performHandshake } from './rpc/transport.js';
 import { SCHEDULER, type Scheduler, type TimerHandle } from './scheduler.js';
@@ -218,6 +221,33 @@ export class PluginSupervisorService implements OnModuleInit, OnApplicationShutd
       throw new PluginInvokeError('plugin_error');
     }
     const parsed = invokeResultSchema.safeParse(raw);
+    if (!parsed.success) throw new PluginInvokeError('plugin_error');
+    return parsed.data;
+  }
+
+  /**
+   * Sends `plugin.resources.list` to a running plugin. Same failure rules as
+   * {@link invoke}; the result is checked against the generic list schema only.
+   */
+  async listResources(id: string, params: ListParams, timeoutMs: number): Promise<ListResult> {
+    const runner = this.runners.get(id);
+    const transport = runner?.transport;
+    if (!runner || runner.status !== 'running' || !transport) {
+      throw new PluginInvokeError('plugin_unavailable');
+    }
+    let raw: unknown;
+    try {
+      raw = await transport.request('plugin.resources.list', params, timeoutMs);
+    } catch (error) {
+      if (error instanceof RpcError && error.kind === 'timeout') {
+        throw new PluginInvokeError('plugin_timeout');
+      }
+      if (error instanceof RpcError && error.kind === 'closed') {
+        throw new PluginInvokeError('plugin_unavailable');
+      }
+      throw new PluginInvokeError('plugin_error');
+    }
+    const parsed = listResultSchema.safeParse(raw);
     if (!parsed.success) throw new PluginInvokeError('plugin_error');
     return parsed.data;
   }

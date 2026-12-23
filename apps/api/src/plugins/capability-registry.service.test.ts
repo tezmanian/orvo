@@ -1,6 +1,6 @@
 import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { consumerManifest, PluginStack, providerManifest } from './test-support.js';
+import { consumerManifest, listerManifest, PluginStack, providerManifest } from './test-support.js';
 
 let s: PluginStack;
 
@@ -123,5 +123,40 @@ describe('availability of actions', () => {
     await s.enable('provider');
     await s.enable('consumer');
     expect(await ids()).toEqual(['consumer/fine']);
+  });
+});
+
+describe('providerFor and hasCapability', () => {
+  it('offers the table columns of a running, enabled plugin with resources.read', async () => {
+    const stack = await new PluginStack().start({ lister: listerManifest() });
+    try {
+      expect(await stack.registry.providerFor('fake.item')).toBeUndefined();
+      await stack.enable('lister');
+      expect(await stack.registry.providerFor('fake.item')).toEqual({
+        pluginId: 'lister',
+        columns: ['name', 'state'],
+      });
+      expect(await stack.registry.providerFor('unknown.kind')).toBeUndefined();
+      expect(await stack.registry.hasCapability('docker.container', 'container.logs')).toBe(true);
+      expect(await stack.registry.hasCapability('fake.item', 'container.logs')).toBe(false);
+      await stack.crash('lister');
+      expect(await stack.registry.providerFor('fake.item')).toBeUndefined();
+      expect(await stack.registry.hasCapability('docker.container', 'container.logs')).toBe(false);
+    } finally {
+      await stack.stop();
+    }
+  });
+
+  it('knows nothing of a disabled plugin', async () => {
+    const stack = await new PluginStack().start({ lister: listerManifest() });
+    try {
+      await stack.enable('lister');
+      await stack.catalog.disable('lister');
+      await stack.time.flush();
+      expect(await stack.registry.providerFor('fake.item')).toBeUndefined();
+      expect(await stack.registry.hasCapability('docker.container', 'container.logs')).toBe(false);
+    } finally {
+      await stack.stop();
+    }
   });
 });
