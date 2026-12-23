@@ -31,6 +31,7 @@ import (
 	"github.com/tezmanian/orvo/services/executor/internal/credactions"
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
 	"github.com/tezmanian/orvo/services/executor/internal/docker"
+	"github.com/tezmanian/orvo/services/executor/internal/dococd"
 	"github.com/tezmanian/orvo/services/executor/internal/kubernetes"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/proxmox"
@@ -109,6 +110,10 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if err := registerProxmox(registry, *dataDir, store, logger); err != nil {
 		// Invalid configuration or a missing vault entry is a start-up error.
+		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
+		return 1
+	}
+	if err := registerDococd(registry, *dataDir, store, logger); err != nil {
 		fmt.Fprintf(stderr, "executor: cannot start: %v\n", err)
 		return 1
 	}
@@ -250,6 +255,28 @@ func registerProxmox(reg *action.Registry, dataDir string, secrets proxmox.Secre
 		return err
 	}
 	logger.Info("proxmox actions registered", "clusters", len(clusters))
+	return nil
+}
+
+// registerDococd loads the doco-cd endpoint configuration and registers the
+// read-only doco-cd actions. A missing file means no doco-cd actions. An
+// invalid configuration or a missing or malformed dococd.apikey vault entry
+// is a start-up error; an unreachable doco-cd is not (reported per action).
+// Only the number of endpoints is logged.
+func registerDococd(reg *action.Registry, dataDir string, secrets dococd.SecretSource, logger *slog.Logger) error {
+	path := dococd.ConfigPath(dataDir)
+	endpoints, found, err := dococd.LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	if !found {
+		logger.Info("no dococd configuration found, doco-cd actions are disabled", "path", path)
+		return nil
+	}
+	if err := dococd.Register(reg, endpoints, secrets); err != nil {
+		return err
+	}
+	logger.Info("doco-cd actions registered", "endpoints", len(endpoints))
 	return nil
 }
 

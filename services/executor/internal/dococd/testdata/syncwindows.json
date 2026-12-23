@@ -1,0 +1,4 @@
+{"syncwindows":[
+  {"name":"night","project":"web","kind":"allow","schedule":"0 2 * * *","duration":"2h","active":false},
+  {"name":"freeze","kind":"deny","schedule":"0 0 24 12 *","duration":"72h","active":true}
+]}

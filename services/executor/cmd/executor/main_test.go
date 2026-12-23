@@ -12,6 +12,7 @@ import (
 
 	"github.com/tezmanian/orvo/services/executor/internal/action"
 	"github.com/tezmanian/orvo/services/executor/internal/credstore"
+	"github.com/tezmanian/orvo/services/executor/internal/dococd"
 	"github.com/tezmanian/orvo/services/executor/internal/pki"
 	"github.com/tezmanian/orvo/services/executor/internal/proxmox"
 	"github.com/tezmanian/orvo/services/executor/internal/unifi"
@@ -293,6 +294,66 @@ func TestRegisterUnifiValidConfigRegistersActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(reg.Names()) != 4 {
+		t.Errorf("actions = %v", reg.Names())
+	}
+}
+
+func writeDococdConfig(t *testing.T, dir, credID string) {
+	t.Helper()
+	cfg := `{"endpoints":[{"name":"main","url":"https://doco.lan:8443","credentialId":"` + credID + `","fingerprintSha256":"` + strings.Repeat("ab", 32) + `"}]}`
+	if err := os.WriteFile(filepath.Join(dir, dococd.ConfigFile), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRegisterDococd(t *testing.T) {
+	t.Setenv(dococd.ConfigEnv, "")
+	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
+
+	// No configuration file: no actions, no error.
+	dir := t.TempDir()
+	store := newTestStore(t, dir)
+	reg := action.NewRegistry()
+	if err := registerDococd(reg, dir, store, logger); err != nil || len(reg.Names()) != 0 {
+		t.Fatalf("without config: err=%v actions=%v", err, reg.Names())
+	}
+
+	// Invalid configuration is a start-up error.
+	if err := os.WriteFile(filepath.Join(dir, dococd.ConfigFile), []byte(`{"endpoints":[{"name":"x"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := registerDococd(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("invalid configuration accepted")
+	}
+
+	// Missing vault entry is a start-up error.
+	writeDococdConfig(t, dir, "missing-entry")
+	if err := registerDococd(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("missing dococd.apikey entry accepted")
+	}
+
+	// Entry of the wrong type is a start-up error.
+	wrong, err := store.Create(credstore.TypeDockerEndpoint, "docker", []byte("something"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDococdConfig(t, dir, wrong.ID)
+	if err := registerDococd(action.NewRegistry(), dir, store, logger); err == nil {
+		t.Error("wrong credential type accepted")
+	}
+
+	// Valid entry: the seven actions are registered; an unreachable doco-cd
+	// is not a start-up error.
+	meta, err := store.Create(credstore.TypeDocoCDAPIKey, "doco", []byte("dcd_0123456789abcdef"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDococdConfig(t, dir, meta.ID)
+	reg = action.NewRegistry()
+	if err := registerDococd(reg, dir, store, logger); err != nil {
+		t.Fatal(err)
+	}
+	if len(reg.Names()) != 7 {
 		t.Errorf("actions = %v", reg.Names())
 	}
 }
