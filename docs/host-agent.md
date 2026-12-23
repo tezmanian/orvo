@@ -14,21 +14,73 @@ shell or command action. See [ADR 0013](decisions/0013-host-agent.md).
   private key is generated on the host and never leaves it.
 - The enrolment token is valid for 15 minutes and works once. It is never
   passed as a command line argument and never logged.
-- The installer verifies the SHA-256 checksum of the binary **before** it
-  changes anything on the system, and starts the service only after a
+- The installer verifies the SSH signature of `SHA256SUMS` and then the
+  SHA-256 checksum of the binary **before** it changes anything on the system, and starts the service only after a
   successful enrolment.
 - Nothing in this guide pipes a download into a shell. Download, check, read,
   then run.
 
-**Limits of the checksum.** A `SHA256SUMS` file that comes from the same place
-as the binary protects against corrupted or partly manipulated downloads, not
-against a compromised download server. Where possible, get the checksum over a
-second channel (for example the release notes, or a build you did yourself with
-`pnpm release:agent`). Signing releases is an open point.
+**Release signature.** A checksum file from the same place as the binary only
+protects against broken downloads. Therefore `SHA256SUMS` is signed with an SSH
+key (`SHA256SUMS.sig`, namespace `orvo-agent-release`, principal
+`orvo-release`). The installer verifies the signature with
+`ssh-keygen -Y verify` against the public key pinned in the script (the same
+lines as `release/allowed_signers` in the repository) **before** it checks the
+checksum and before it changes anything. A missing or invalid signature, a
+placeholder key, a missing `ssh-keygen` or OpenSSH older than 8.0 abort the
+installation (fail closed).
+
+The pinned key only helps if the installer script itself is genuine: get
+`install-agent.sh` from a Git tag of the repository, and compare the
+fingerprint of the pinned key with a second channel (release notes, the
+repository's web page, the owner):
+
+```sh
+# print the fingerprint of the key pinned in release/allowed_signers
+grep -v '^#' release/allowed_signers | cut -d' ' -f3,4 > /tmp/orvo-release.pub
+ssh-keygen -lf /tmp/orvo-release.pub
+```
+
+Public key fingerprint of the current release key: `SHA256:` (to be filled in
+by the owner when the key is created; until then the installer refuses every
+release).
+
+## Verify a release by hand
+
+Download `SHA256SUMS`, `SHA256SUMS.sig` and the binary into a new directory,
+and use the `release/allowed_signers` file from the Git tag of the release:
+
+```sh
+ssh-keygen -Y verify -f release/allowed_signers -I orvo-release \
+  -n orvo-agent-release -s SHA256SUMS.sig < SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
+The first command must print `Good "orvo-agent-release" signature`.
+
+## Key rotation and revocation
+
+- **Rotation:** add a second line to `release/allowed_signers` and to the
+  installer with the new key and limit the validity of both with
+  `valid-before=YYYYMMDD` (old key) and `valid-after=YYYYMMDD` (new key). Both
+  files must stay identical (a test checks this). Publish a new installer
+  release; the release workflow signs with the new key afterwards.
+- **Revocation:** remove the compromised key from both files (or mark it with
+  an `ssh-keygen` revocation list) and publish a new installer. This only
+  affects **future installations**; an agent that is already installed is not
+  changed or re-checked. Hosts that still use an old installer keep trusting
+  the old key, so tell users to fetch the installer from the new tag.
+- The private key lives only in the GitHub secret of the owner; no agent or
+  script in this repository creates or stores it.
+
+`--insecure-skip-signature` skips the signature check. It only works together
+with `--binary`, `--sums` and `--prefix` (local tests, never a real system),
+and prints a warning. Never use it to install an agent on a real host.
 
 ## Requirements
 
-- Linux with systemd, `amd64` or `arm64`, root access, `bash`, `sha256sum`.
+- Linux with systemd, `amd64` or `arm64`, root access, `bash`, `sha256sum` and
+  `ssh-keygen` from OpenSSH 8.0 or newer (needed to verify the signature).
 - The executor agent listener must be reachable from the host (see
   ARCHITECTURE.md, "Host agents").
 - The executor CA certificate (public, PEM).
@@ -46,11 +98,14 @@ second channel (for example the release notes, or a build you did yourself with
    ```
 
 2. **Download the release files** `orvo-agent-linux-<arch>` (`amd64` or
-   `arm64`) and `SHA256SUMS` from your release location into a new directory.
+   `arm64`), `SHA256SUMS` and `SHA256SUMS.sig` from your release location into a new directory.
 
-3. **Compare the checksum:**
+3. **Verify the signature and compare the checksum** (see "Verify a release by
+   hand" below):
 
    ```sh
+   ssh-keygen -Y verify -f allowed_signers -I orvo-release \
+     -n orvo-agent-release -s SHA256SUMS.sig < SHA256SUMS
    sha256sum -c --ignore-missing SHA256SUMS
    ```
 
@@ -62,13 +117,14 @@ second channel (for example the release notes, or a build you did yourself with
    ```sh
    sudo bash install-agent.sh \
      --binary ./orvo-agent-linux-amd64 --sums ./SHA256SUMS \
+     --sums-sig ./SHA256SUMS.sig \
      --executor https://executor.example.lan:4101 \
      --ca-file ./ca.crt --token-file ./token \
      --units sshd.service,wg-quick@wg0.service
    ```
 
    Instead of `--binary`/`--sums` you can use `--base-url https://...` (https
-   only) and optionally `--version`; the script then downloads both files with
+   only) and optionally `--version`; the script then downloads the three files with
    `curl --proto '=https'` into a private temporary directory. The script
    appends `/<version>` to the base URL, so for a GitHub release tagged
    `agent-vX.Y.Z` (assets `orvo-agent-linux-amd64`, `orvo-agent-linux-arm64`,
@@ -81,10 +137,8 @@ second channel (for example the release notes, or a build you did yourself with
      --version agent-vX.Y.Z ...
    ```
 
-   Releases are not signed yet; `SHA256SUMS` comes from the same place as the
-   binary (see the limits above). The token can
-   also be piped to stdin instead of `--token-file`. `--dry-run` only verifies
-   the checksum.
+   The token can also be piped to stdin instead of `--token-file`.
+   `--dry-run` only verifies signature and checksum.
 
    The script creates the user `orvo-agent` (no login, no home), the state
    directory `/var/lib/orvo-agent` (0700), `/usr/local/bin/orvo-agent`,
@@ -221,5 +275,7 @@ there, check `journalctl -u orvo-agent` and loosen the filter deliberately.
 - Exit code `3`: the executor rejected the certificate (revoked or unknown
   agent). Create a new token and enrol again; the old `agent.crt` has to be
   removed from `/var/lib/orvo-agent` first.
+- `SIGNATURE INVALID` or `no release public key is pinned`: do not install;
+  see "Release signature" above.
 - `CHECKSUM MISMATCH`: re-download; if it persists, do not install.
 - Enrolment failed: the token may be expired or used; create a new one.

@@ -54,6 +54,8 @@ sed 's/^./0/' "$work/sums-ok" >"$work/sums-wrong"
 echo "$(printf 'a%.0s' {1..64})  other-file" >"$work/sums-missing"
 cp "$work/agent-ok" "$work/$name"
 
+# run_install <prefix> (existing tests skip the signature check, which is allowed
+# only with local files and --prefix; the signature tests are at the end)
 # run_install <prefix> <sums> <binary> [extra args]; token from stdin
 run_install() {
   local prefix="$1" sums="$2" bin="$3"
@@ -62,7 +64,7 @@ run_install() {
   ORVO_TEST_SYSTEMCTL="$work/systemctl" ORVO_TEST_USERADD="$work/useradd" \
     bash "$script" --prefix "$prefix" --binary "$bin" --sums "$sums" \
     --executor https://executor.example.lan:4101 --ca-file "$work/ca.crt" \
-    --units sshd.service,wg-quick@wg0.service "$@" \
+    --units sshd.service,wg-quick@wg0.service --insecure-skip-signature "$@" \
     <<<"$secret" >"$work/out" 2>&1
 }
 
@@ -235,6 +237,195 @@ if ! run_install "$p" "$work/sums-ok" "$work/agent-ok" --wg-interfaces wg0 && [ 
   pass "--wg-interfaces without --enable-wireguard rejected"
 else
   fail "--wg-interfaces without --enable-wireguard rejected"
+fi
+
+# --- release signature ------------------------------------------------------
+
+# (m) the key pinned in the installer equals release/allowed_signers
+embedded="$(sed -n "/^  cat <<'SIGNERS'\$/,/^SIGNERS\$/p" "$script" | sed '1d;$d')"
+filed="$(grep -v '^[[:space:]]*#' "$root/release/allowed_signers" | grep -v '^[[:space:]]*$')"
+if [ -n "$embedded" ] && [ "$embedded" = "$filed" ]; then
+  pass "pinned key in install-agent.sh equals release/allowed_signers"
+else
+  fail "pinned key in install-agent.sh equals release/allowed_signers"
+fi
+
+# (n) --insecure-skip-signature is refused outside local tests
+for args in "--base-url https://example.invalid/rel --prefix $work/p-n1" \
+  "--binary $work/agent-ok --sums $work/sums-ok" \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix /" \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix //" \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix /." \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix /./" \
+  "--binary $work/agent-ok --sums $work/sums-ok --prefix /tmp/.."; do
+  # shellcheck disable=SC2086
+  if ! bash "$script" --insecure-skip-signature $args --executor https://executor.example.lan:4101 \
+    --ca-file "$work/ca.crt" </dev/null >"$work/out" 2>&1 &&
+    grep -q 'only allowed with --binary, --sums and a non-root --prefix' "$work/out" &&
+    [ ! -e "$work/p-n1" ]; then
+    pass "--insecure-skip-signature refused: $args"
+  else
+    fail "--insecure-skip-signature refused: $args"; cat "$work/out" >&2
+  fi
+done
+
+# (o) the flag warns on stderr and installs with local files
+p="$work/p-o"
+if run_install "$p" "$work/sums-ok" "$work/agent-ok" && grep -q 'WARNING: --insecure-skip-signature' "$work/out" &&
+  [ -x "$p/usr/local/bin/orvo-agent" ]; then
+  pass "--insecure-skip-signature warns and runs with local files"
+else
+  fail "--insecure-skip-signature warns and runs with local files"; cat "$work/out" >&2
+fi
+
+# (p) without the flag a local install needs --sums-sig
+p="$work/p-p"
+if ! bash "$script" --prefix "$p" --binary "$work/agent-ok" --sums "$work/sums-ok" \
+  --executor https://executor.example.lan:4101 --ca-file "$work/ca.crt" </dev/null >"$work/out" 2>&1 &&
+  grep -q -- '--sums-sig is required' "$work/out" && [ ! -e "$p" ]; then
+  pass "local install without --sums-sig is refused"
+else
+  fail "local install without --sums-sig is refused"; cat "$work/out" >&2
+fi
+
+if ! command -v ssh-keygen >/dev/null 2>&1; then
+  if [ "${CI:-}" = "true" ]; then
+    fail "ssh-keygen is required for the signature tests in CI"
+  else
+    echo "test-install-agent: ssh-keygen not installed - skipping signature tests (CI requires them)" >&2
+  fi
+else
+  sk="$work/sk"
+  mkdir -p "$sk"
+  ssh-keygen -q -t ed25519 -N '' -C test -f "$sk/good" >/dev/null
+  ssh-keygen -q -t ed25519 -N '' -C other -f "$sk/other" >/dev/null
+  mk_signers() { printf 'orvo-release namespaces="orvo-agent-release" %s\n' "$(cut -d' ' -f1,2 "$1.pub")" >"$2"; }
+  mk_signers "$sk/good" "$sk/signers-good"
+  mk_signers "$sk/other" "$sk/signers-other"
+  cp "$work/sums-ok" "$sk/SHA256SUMS"
+  ssh-keygen -q -Y sign -f "$sk/good" -n orvo-agent-release "$sk/SHA256SUMS" >/dev/null 2>&1
+  mv "$sk/SHA256SUMS.sig" "$sk/sig-good"
+  ssh-keygen -q -Y sign -f "$sk/other" -n orvo-agent-release "$sk/SHA256SUMS" >/dev/null 2>&1
+  mv "$sk/SHA256SUMS.sig" "$sk/sig-otherkey"
+  ssh-keygen -q -Y sign -f "$sk/good" -n some-other-namespace "$sk/SHA256SUMS" >/dev/null 2>&1
+  mv "$sk/SHA256SUMS.sig" "$sk/sig-wrongns"
+  : >"$sk/sig-empty"
+  # SHA256SUMS content changed after signing (the checksum entry still matches)
+  { cat "$work/sums-ok"; echo "# tampered"; } >"$sk/sums-tampered"
+  # tampered AND checksum mismatch: the signature error must come first
+  cp "$work/sums-wrong" "$sk/sums-tampered-bad"
+
+  # run_signed <prefix> <sums> <sig> <signers> [extra args]
+  run_signed() {
+    local prefix="$1" sums="$2" sig="$3" signers="$4"
+    shift 4
+    rm -f "$work/systemctl.log" "$work/useradd.log"
+    ORVO_TEST_ALLOWED_SIGNERS="$signers" ORVO_TEST_SYSTEMCTL="$work/systemctl" ORVO_TEST_USERADD="$work/useradd" \
+      bash "$script" --prefix "$prefix" --binary "$work/agent-ok" --sums "$sums" --sums-sig "$sig" \
+      --executor https://executor.example.lan:4101 --ca-file "$work/ca.crt" "$@" \
+      <<<"$secret" >"$work/out" 2>&1
+  }
+  expect_refused() { # <label> <prefix> <message regex> ; the last run_signed must have failed
+    if [ ! -e "$2" ] && [ ! -e "$work/systemctl.log" ] && [ ! -e "$work/useradd.log" ] && grep -Eq "$3" "$work/out"; then
+      pass "$1"
+    else
+      fail "$1"; cat "$work/out" >&2
+    fi
+  }
+
+  p="$work/p-sig-ok"
+  if run_signed "$p" "$work/sums-ok" "$sk/sig-good" "$sk/signers-good" &&
+    grep -q 'signature of SHA256SUMS verified' "$work/out" && [ -x "$p/usr/local/bin/orvo-agent" ]; then
+    pass "valid signature installs"
+  else
+    fail "valid signature installs"; cat "$work/out" >&2
+  fi
+
+  p="$work/p-sig-dry"
+  if run_signed "$p" "$work/sums-ok" "$sk/sig-good" "$sk/signers-good" --dry-run &&
+    grep -q 'signature of SHA256SUMS verified' "$work/out" && [ ! -e "$p" ]; then
+    pass "--dry-run verifies the signature and changes nothing"
+  else
+    fail "--dry-run verifies the signature and changes nothing"; cat "$work/out" >&2
+  fi
+  p="$work/p-sig-dry-bad"
+  if ! run_signed "$p" "$sk/sums-tampered" "$sk/sig-good" "$sk/signers-good" --dry-run && [ ! -e "$p" ]; then
+    pass "--dry-run rejects a bad signature"
+  else
+    fail "--dry-run rejects a bad signature"
+  fi
+
+  p="$work/p-sig-tamper"
+  run_signed "$p" "$sk/sums-tampered" "$sk/sig-good" "$sk/signers-good" && fail "tampered SHA256SUMS accepted"
+  expect_refused "tampered SHA256SUMS fails" "$p" 'SIGNATURE INVALID'
+
+  p="$work/p-sig-tamper2"
+  run_signed "$p" "$sk/sums-tampered-bad" "$sk/sig-good" "$sk/signers-good" && fail "tampered SHA256SUMS accepted"
+  expect_refused "signature is checked before the checksum" "$p" 'SIGNATURE INVALID'
+  if grep -qi 'checksum' "$work/out"; then fail "checksum must not be evaluated first"; fi
+
+  p="$work/p-sig-missing"
+  run_signed "$p" "$work/sums-ok" "$sk/does-not-exist" "$sk/signers-good" && fail "missing signature accepted"
+  expect_refused "missing signature file fails" "$p" 'signature file not found'
+
+  p="$work/p-sig-empty"
+  run_signed "$p" "$work/sums-ok" "$sk/sig-empty" "$sk/signers-good" && fail "empty signature accepted"
+  expect_refused "empty signature file fails" "$p" 'missing or empty'
+
+  p="$work/p-sig-otherkey"
+  run_signed "$p" "$work/sums-ok" "$sk/sig-otherkey" "$sk/signers-good" && fail "wrong key accepted"
+  expect_refused "signature of the wrong key fails" "$p" 'SIGNATURE INVALID'
+
+  p="$work/p-sig-wrongns"
+  run_signed "$p" "$work/sums-ok" "$sk/sig-wrongns" "$sk/signers-good" && fail "wrong namespace accepted"
+  expect_refused "signature with the wrong namespace fails" "$p" 'SIGNATURE INVALID'
+
+  # placeholder key (hook file with the placeholder, and the pinned default)
+  printf 'orvo-release namespaces="orvo-agent-release" ssh-ed25519 REPLACE_WITH_RELEASE_PUBLIC_KEY\n' >"$sk/signers-placeholder"
+  p="$work/p-sig-placeholder"
+  run_signed "$p" "$work/sums-ok" "$sk/sig-good" "$sk/signers-placeholder" && fail "placeholder key accepted"
+  expect_refused "placeholder key fails" "$p" 'placeholder'
+
+  # without the test hook only the pinned key counts: a signature by a test key never passes
+  p="$work/p-sig-pinned"
+  if ! bash "$script" --prefix "$p" --binary "$work/agent-ok" --sums "$work/sums-ok" --sums-sig "$sk/sig-good" \
+    --executor https://executor.example.lan:4101 --ca-file "$work/ca.crt" </dev/null >"$work/out" 2>&1 &&
+    [ ! -e "$p" ]; then
+    pass "pinned key rejects a signature by an unknown key"
+  else
+    fail "pinned key rejects a signature by an unknown key"
+  fi
+
+  # --- sign-agent-release.sh ---
+  sign="$root/scripts/sign-agent-release.sh"
+  rel="$work/rel"
+  mkdir -p "$rel"
+  cp "$work/sums-ok" "$rel/SHA256SUMS"
+  if bash "$sign" --key "$sk/good" --dir "$rel" --allowed-signers "$sk/signers-good" >"$work/out" 2>&1 &&
+    [ -s "$rel/SHA256SUMS.sig" ] &&
+    ssh-keygen -Y verify -f "$sk/signers-good" -I orvo-release -n orvo-agent-release \
+      -s "$rel/SHA256SUMS.sig" <"$rel/SHA256SUMS" >/dev/null 2>&1; then
+    pass "sign-agent-release.sh signs and verifies"
+  else
+    fail "sign-agent-release.sh signs and verifies"; cat "$work/out" >&2
+  fi
+  p="$work/p-sig-signed"
+  if run_signed "$p" "$rel/SHA256SUMS" "$rel/SHA256SUMS.sig" "$sk/signers-good" && [ -x "$p/usr/local/bin/orvo-agent" ]; then
+    pass "installer accepts the signature written by sign-agent-release.sh"
+  else
+    fail "installer accepts the signature written by sign-agent-release.sh"; cat "$work/out" >&2
+  fi
+  if ! bash "$sign" --key "$sk/other" --dir "$rel" --allowed-signers "$sk/signers-good" >"$work/out" 2>&1 &&
+    [ ! -e "$rel/SHA256SUMS.sig" ] && grep -q 'does not verify' "$work/out"; then
+    pass "sign-agent-release.sh removes a signature that does not verify"
+  else
+    fail "sign-agent-release.sh removes a signature that does not verify"; cat "$work/out" >&2
+  fi
+  if ! bash "$sign" --key "$sk/good" --dir "$rel" >"$work/out" 2>&1 && [ ! -e "$rel/SHA256SUMS.sig" ]; then
+    pass "sign-agent-release.sh fails against the placeholder allowed_signers"
+  else
+    fail "sign-agent-release.sh fails against the placeholder allowed_signers"
+  fi
 fi
 
 if [ "$fails" -ne 0 ]; then

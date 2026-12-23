@@ -132,6 +132,9 @@ These rules apply to every feature and every plugin:
   secrets (key-based redaction), are readable by admins only (`GET /api/audit`)
   and are kept for `ORVO_AUDIT_RETENTION_DAYS` days (default 365), then
   deleted by a daily cleanup.
+- **Signed agent releases.** The host agent installer verifies an SSH signature
+  of `SHA256SUMS` (pinned public key, fail closed) before the checksum and
+  before any change to the system (docs/host-agent.md).
 - **Least privilege** for all upstream credentials (scoped Proxmox API tokens,
   Kubernetes RBAC roles, read-only UniFi users where possible).
 - **Deployment baseline.** The supported install is `deploy/compose.yml`

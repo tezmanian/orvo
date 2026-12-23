@@ -421,7 +421,14 @@ its own client certificate; there is no infrastructure token on the host.
 `scripts/install-agent.sh` installs the agent; `docs/host-agent.md` is the
 step-by-step guide. The script verifies the SHA-256 checksum of the binary
 against `SHA256SUMS` before it changes anything (a missing entry or a mismatch
-aborts), accepts downloads over https only (`curl --proto '=https'`, private
+aborts). Before that it verifies the SSH signature of `SHA256SUMS`
+(`ssh-keygen -Y verify`, namespace `orvo-agent-release`, principal
+`orvo-release`, `SHA256SUMS.sig`) against the public key pinned in the script
+(same lines as `release/allowed_signers`); a missing or invalid signature, a
+placeholder key, a missing `ssh-keygen` or OpenSSH older than 8.0 abort
+(fail closed). `--insecure-skip-signature` exists for local tests only (needs
+`--binary`, `--sums` and `--prefix`). `scripts/sign-agent-release.sh` creates
+and verifies the signature, accepts downloads over https only (`curl --proto '=https'`, private
 temporary directory) and is never meant to be piped into a shell. It creates
 the user `orvo-agent`, the state directory (0700), the configuration (0640),
 and a hardened systemd unit (`NoNewPrivileges`, `ProtectSystem=strict`,
@@ -438,8 +445,8 @@ builds linux/amd64 and linux/arm64 into `dist/agent` with a `SHA256SUMS`
 and publishes them with `SHA256SUMS` as GitHub Release assets (only that job
 has `contents: write`);
 `scripts/test-install-agent.sh` (part of `pnpm check:sh`) tests the installer
-with local files only. Release signing is not part of this yet, and the unit
-has not been tested on a real host.
+with local files only. The release workflow that signs the release is added separately;
+the unit has not been tested on a real host.
 
 ## Action registry, authorisation and confirmation
 

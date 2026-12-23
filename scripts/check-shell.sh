@@ -26,6 +26,10 @@ if [ "${ORVO_CHECK_SHELL_STOP_AFTER_SHELLCHECK:-}" = "1" ]; then
   exit 0
 fi
 
+if ! command -v ssh-keygen >/dev/null 2>&1; then
+  echo "check-shell: ssh-keygen not installed - the release signature tests are skipped (CI requires OpenSSH)." >&2
+fi
+
 bash scripts/test-check-shell.sh
 bash scripts/test-install-agent.sh
 bash scripts/test-deploy.sh
