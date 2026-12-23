@@ -1,19 +1,4 @@
-	s := hit[0]
-	cut := s.last + 1
-	for cut < s.end && len(bytes.TrimSpace(p.lines[cut])) == 0 {
-		cut++
-	}
-	// A section at the end of the file also takes the blank line that
-	// separated it from the previous one (undoes AddPeerSection exactly).
-	from := s.start
-	if cut == len(p.lines) {
-		for from > 0 && len(bytes.TrimSpace(p.lines[from-1])) == 0 {
-			from--
-		}
-	}
-	out := make([]byte, 0, len(conf))
-	for i, l := range p.lines {
-		if i < from || i >= cut {package wireguard
+package wireguard
 
 import (
 	"bytes"
