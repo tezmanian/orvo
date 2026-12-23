@@ -32,7 +32,19 @@ export interface RegisteredPlugin {
   provides: Map<string, Set<string>>;
   /** capability -> resource kinds the plugin declared it needs it on. */
   requires: Map<string, Set<string>>;
+  /** Resource kinds the plugin declares under `resources`. */
+  kinds: Set<string>;
+  /** Permissions the admin approved (equal to the requested ones, see activeManifest). */
+  permissions: Set<string>;
+  /** Resource kind -> field names of the plugin's first table view of that kind. */
+  columns: Map<string, string[]>;
   actions: RegisteredAction[];
+}
+
+/** The plugin that lists a resource kind, with the columns its table view declares. */
+export interface ResourceProvider {
+  pluginId: string;
+  columns: readonly string[];
 }
 
 function samePermissions(a: readonly string[], b: readonly string[]): boolean {
@@ -133,6 +145,15 @@ export class CapabilityRegistryService implements OnModuleInit, OnModuleDestroy 
       for (const p of manifest.provides) addAll(provides, p.capability, p.resources);
       const requires = new Map<string, Set<string>>();
       for (const r of manifest.requires) addAll(requires, r.capability, r.on);
+      const columns = new Map<string, string[]>();
+      for (const view of manifest.ui.views) {
+        if (view.type === 'table' && !columns.has(view.resource)) {
+          columns.set(
+            view.resource,
+            view.columns.map((c) => c.field),
+          );
+        }
+      }
       const usesExecutor = record.requestedPermissions.includes('executor.invoke');
       const actions: RegisteredAction[] = [];
       for (const action of manifest.actions) {
@@ -168,6 +189,9 @@ export class CapabilityRegistryService implements OnModuleInit, OnModuleDestroy 
         })),
         provides,
         requires,
+        kinds: new Set(manifest.resources.map((r) => r.kind)),
+        permissions: new Set(record.approvedPermissions ?? []),
+        columns,
         actions,
       });
     }
@@ -198,6 +222,34 @@ export class CapabilityRegistryService implements OnModuleInit, OnModuleDestroy 
     return this.plugins.some(
       (p) =>
         this.isRunning(p.id) && [...(p.provides.get(capability) ?? [])].some((k) => kinds.has(k)),
+    );
+  }
+
+  /**
+   * The running, enabled plugin that lists `kind`: it declares the kind under
+   * `resources`, holds the approved permission `resources.read` and has a
+   * table view for it. Undefined if there is none (disabled, stopped, approval
+   * outdated). With several candidates the first by plugin id wins.
+   */
+  async providerFor(kind: string): Promise<ResourceProvider | undefined> {
+    await this.settled();
+    for (const plugin of this.plugins) {
+      if (!this.isRunning(plugin.id)) continue;
+      if (!plugin.kinds.has(kind) || !plugin.permissions.has('resources.read')) continue;
+      const columns = plugin.columns.get(kind);
+      if (columns) return { pluginId: plugin.id, columns };
+    }
+    return undefined;
+  }
+
+  /** True if a running, enabled plugin declares `kind` and provides `capability` on it. */
+  async hasCapability(kind: string, capability: string): Promise<boolean> {
+    await this.settled();
+    return this.plugins.some(
+      (p) =>
+        this.isRunning(p.id) &&
+        p.kinds.has(kind) &&
+        (p.provides.get(capability)?.has(kind) ?? false),
     );
   }
 

@@ -296,3 +296,61 @@ describe('through the plugin process', () => {
     expect(s.executor.startContainer).not.toHaveBeenCalled();
   });
 });
+
+describe('read-only context (plugin.resources.list)', () => {
+  const readOnly = () => s.broker.begin(context({ resourceId: '', mode: 'read-only' }));
+
+  it('allows the read actions on any host', async () => {
+    const { invokeId } = readOnly();
+    await expect(handle(call(invokeId, 'docker.container.list', {}, 'other'))).resolves.toEqual({
+      containers: expect.any(Array),
+    });
+    expect(s.executor.listContainers).toHaveBeenCalledWith(actor, 'other', false);
+  });
+
+  it.each([
+    'docker.container.start',
+    'docker.container.stop',
+    'docker.container.restart',
+    'docker.container.inspect',
+    'unifi.device.restart',
+    'proxmox.guest.start',
+    'proxmox.guest.shutdown',
+    'proxmox.guest.reboot',
+    'proxmox.guest.stop',
+    'proxmox.guest.status',
+    'k8s.workload.restart',
+    'k8s.workload.scale',
+    'wireguard.peer.add',
+    'wireguard.peer.remove',
+  ])('refuses %s without touching the executor', async (action) => {
+    const { invokeId } = readOnly();
+    const args = { id: 'web', site: 'default', mac: 'aa:bb:cc:dd:ee:01', vmid: 101, node: 'n1' };
+    const family = action.split('.')[0];
+    const error = await code(
+      handle(
+        call(
+          invokeId,
+          action,
+          family === 'docker'
+            ? { id: 'web' }
+            : family === 'unifi'
+              ? { site: args.site, mac: args.mac }
+              : {},
+        ),
+      ),
+    );
+    expect(error).toMatchObject({ message: 'permission_denied' });
+    expect(executorCalls()).toBe(0);
+    expect(s.executor.requestConfirmation).not.toHaveBeenCalled();
+  });
+
+  it('refuses a plugin without a context after the list call ended', async () => {
+    const ctx = readOnly();
+    ctx.end();
+    expect(await code(handle(call(ctx.invokeId, 'docker.container.list')))).toMatchObject({
+      message: 'permission_denied',
+    });
+    expect(executorCalls()).toBe(0);
+  });
+});

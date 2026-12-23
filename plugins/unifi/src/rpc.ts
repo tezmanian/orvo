@@ -1,7 +1,7 @@
 import { z } from 'zod';
 
 /** Core <-> plugin protocol (ADR 0003). */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MANIFEST_VERSION = 1;
 export const PLUGIN_ID = 'unifi';
 export const MAX_MESSAGE_BYTES = 64 * 1024;

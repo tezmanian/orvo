@@ -33,12 +33,12 @@ describe('PluginServer', () => {
   it('answers the handshake', async () => {
     const { send, out } = setup();
     await send(
-      req(1, 'core.handshake', { protocolVersion: 2, manifestVersion: 1, pluginId: 'docker' }),
+      req(1, 'core.handshake', { protocolVersion: 3, manifestVersion: 1, pluginId: 'docker' }),
     );
     expect(out[0]).toEqual({
       jsonrpc: '2.0',
       id: 1,
-      result: { protocolVersion: 2, manifestVersion: 1, pluginId: 'docker' },
+      result: { protocolVersion: 3, manifestVersion: 1, pluginId: 'docker' },
     });
   });
 
@@ -48,7 +48,7 @@ describe('PluginServer', () => {
       req(1, 'core.handshake', { protocolVersion: 1, manifestVersion: 1, pluginId: 'docker' }),
     );
     await send(
-      req(2, 'core.handshake', { protocolVersion: 2, manifestVersion: 1, pluginId: 'other' }),
+      req(2, 'core.handshake', { protocolVersion: 3, manifestVersion: 1, pluginId: 'other' }),
     );
     expect(out.map((m) => (m['error'] as { code: number }).code)).toEqual([-32602, -32602]);
   });
@@ -155,5 +155,57 @@ describe('PluginServer', () => {
     timers[0]?.();
     await new Promise((r) => setImmediate(r));
     expect(out[1]).toMatchObject({ id: 5, error: { code: -32020, message: 'upstream_timeout' } });
+  });
+
+  it('answers plugin.resources.list through docker.container.list', async () => {
+    const { send, out } = setup();
+    await send(
+      req(6, 'plugin.resources.list', {
+        invokeId: 'inv-2',
+        kind: 'docker.container',
+        filter: { host: 'h1' },
+      }),
+    );
+    expect(out[0]).toMatchObject({
+      method: 'core.executor.invoke',
+      params: { invokeId: 'inv-2', action: 'docker.container.list', host: 'h1' },
+    });
+    await send({
+      jsonrpc: '2.0',
+      id: out[0]?.['id'],
+      result: {
+        containers: [
+          {
+            id: 'abc',
+            name: 'web',
+            image: 'nginx',
+            state: 'running',
+            status: 'Up',
+            created: 'x',
+            ports: null,
+            labels: null,
+          },
+        ],
+      },
+    });
+    expect(out[1]).toEqual({
+      jsonrpc: '2.0',
+      id: 6,
+      result: {
+        items: [{ id: 'h1:abc', name: 'web', image: 'nginx', state: 'running', status: 'Up' }],
+      },
+    });
+  });
+
+  it('rejects invalid plugin.resources.list params', async () => {
+    const { send, out } = setup();
+    await send(
+      req(7, 'plugin.resources.list', {
+        invokeId: 'inv-2',
+        kind: 'docker.container',
+        filter: { x: 1 },
+      }),
+    );
+    expect(out[0]).toMatchObject({ id: 7, error: { code: -32602 } });
   });
 });

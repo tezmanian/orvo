@@ -5,7 +5,7 @@ import { z } from 'zod';
  * A plugin must not import from apps/api, so the constants are copied here;
  * protocol.test.ts compares them with the core to catch drift.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 
 export const ERROR_CODES = {
