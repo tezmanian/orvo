@@ -18,8 +18,9 @@ Usage: install-agent.sh --executor URL --ca-file FILE [options]
   --ca-file FILE    executor CA certificate (PEM, public; required to enrol)
   --token-file FILE enrolment token file (mode 0600); default: read stdin
   --units LIST      comma-separated systemd units the agent may query
-  --enable-wireguard  allow the wireguard.* read actions: writes a systemd drop-in
-                    that grants only CAP_NET_ADMIN and AF_NETLINK (needs wireguard-tools)
+  --enable-wireguard  allow the wireguard.* actions: writes a systemd drop-in that
+                    grants CAP_NET_ADMIN, AF_NETLINK and write access to
+                    /etc/wireguard (needs wireguard-tools)
   --wg-interfaces LIST  comma-separated WireGuard interfaces the agent may query
                     (only with --enable-wireguard; default: any valid name)
   --base-url URL    https URL that serves the binary and SHA256SUMS
@@ -274,7 +275,10 @@ UNIT
 install -m 0644 "${own_dir[@]+"${own_dir[@]}"}" "$tmp/orvo-agent.service" "$unit_path"
 
 # WireGuard drop-in: a deliberate, narrow exception to the empty capability set
-# (docs/decisions/0013). `wg show` needs CAP_NET_ADMIN and netlink sockets.
+# (docs/decisions/0013). `wg show`/`wg set` need CAP_NET_ADMIN and netlink
+# sockets; wireguard.peer.add/remove edit /etc/wireguard/<iface>.conf, which
+# ProtectSystem=strict would make read-only. The installer never changes the
+# permissions of /etc/wireguard (see docs/host-agent.md).
 # Without --enable-wireguard the main unit is all there is.
 if [ "$enable_wg" -eq 1 ]; then
   cat >"$tmp/wireguard.conf" <<'DROPIN'
@@ -282,6 +286,7 @@ if [ "$enable_wg" -eq 1 ]; then
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 RestrictAddressFamilies=AF_NETLINK
+ReadWritePaths=-/etc/wireguard
 DROPIN
   install -d -m 0755 "${own_dir[@]+"${own_dir[@]}"}" "$dropin_dir"
   install -m 0644 "${own_dir[@]+"${own_dir[@]}"}" "$tmp/wireguard.conf" "$dropin_path"
