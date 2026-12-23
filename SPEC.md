@@ -200,6 +200,11 @@ These rules apply to every feature and every plugin:
   destructive, confirmation bound to host, interface and public key) deletes a
   peer. Both are audited with host, interface, public key and allowed IPs only;
   the private key is never logged, audited or stored.
+  Plugins reach these four actions through the API's executor broker with a
+  narrow scope (the host and interface of the invoked resource; `peer.add` on an
+  interface resource, `peer.remove` only on the peer itself and only with
+  `confirm: true`). The confirmation token never reaches the plugin; the add
+  result goes to the caller only and is not kept by the API.
   Admins create enrolment tokens, see enrolled agents and revoke them under
   Settings > Agents (admins only, revoking needs a confirmation).
   Lives in `services/agent`; installation: [docs/host-agent.md](docs/host-agent.md).
