@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sort"
+	"sync"
 	"time"
 )
 
@@ -16,6 +17,9 @@ var (
 
 // Service answers the read-only WireGuard queries.
 type Service struct {
+	// mu serialises the read-modify-write cycles of add and remove.
+	mu      sync.Mutex
+	store   *ConfigStore
 	allowed map[string]bool
 	names   []string
 	runner  Runner
@@ -25,7 +29,7 @@ type Service struct {
 // NewService builds the service. allowed is the optional local allowlist
 // (empty = every syntactically valid name). A nil runner means WgRunner.
 func NewService(allowed []string, r Runner, timeout time.Duration) (*Service, error) {
-	s := &Service{allowed: map[string]bool{}, runner: r, timeout: timeout}
+	s := &Service{allowed: map[string]bool{}, runner: r, timeout: timeout, store: NewConfigStore("")}
 	for _, n := range allowed {
 		if !validName(n) {
 			return nil, errors.New("wireguard: invalid interface name in allowlist")
@@ -101,3 +105,6 @@ func (s *Service) Peers(ctx context.Context, name string) ([]PeerInfo, error) {
 	_, peers, err := s.query(ctx, name)
 	return peers, err
 }
+
+// UseConfig replaces the config store (default: /etc/wireguard).
+func (s *Service) UseConfig(c *ConfigStore) { s.store = c }

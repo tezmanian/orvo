@@ -21,6 +21,11 @@ agent program" in [ARCHITECTURE.md](../../ARCHITECTURE.md).
     The interface name follows the Linux rules and may be restricted with
     `wireguardInterfaces` in the configuration. `wg` needs `CAP_NET_ADMIN`, see
     `--enable-wireguard` in [docs/host-agent.md](../../docs/host-agent.md).
+  - `wireguard.peer.add` / `wireguard.peer.remove` - create (fresh X25519 key pair,
+    private key and client config returned once) and delete a peer: edit
+    `/etc/wireguard/<interface>.conf` atomically (backup `.bak`) and run
+    `wg set <interface> peer <pubkey> allowed-ips <cidrs>` or `... remove`. The
+    optional `wireguardConfigDir` overrides the directory.
 - Unknown actions are rejected without running anything. A unit must match the
   unit name pattern and be listed in `units` of the local configuration; an empty
   list rejects everything. The executor has its own allowlist as well.

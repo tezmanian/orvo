@@ -206,16 +206,17 @@ cp "$p/etc/systemd/system/orvo-agent.service" "$work/unit-off"
 p="$work/p-wg-on"
 if run_install "$p" "$work/sums-ok" "$work/agent-ok" --enable-wireguard --wg-interfaces wg0,wg-lan &&
   d="$p/etc/systemd/system/orvo-agent.service.d/wireguard.conf" && [ -f "$d" ] &&
-  [ "$(grep -c . "$d")" -eq 4 ] &&
+  [ "$(grep -c . "$d")" -eq 5 ] &&
   grep -qx '\[Service\]' "$d" &&
   grep -qx 'AmbientCapabilities=CAP_NET_ADMIN' "$d" &&
   grep -qx 'CapabilityBoundingSet=CAP_NET_ADMIN' "$d" &&
   grep -qx 'RestrictAddressFamilies=AF_NETLINK' "$d" &&
+  grep -qx 'ReadWritePaths=-/etc/wireguard' "$d" &&
   cmp -s "$p/etc/systemd/system/orvo-agent.service" "$work/unit-off" &&
   grep -q '"wireguardInterfaces": \["wg0", "wg-lan"\]' "$p/etc/orvo-agent/config.json"; then
-  pass "--enable-wireguard: drop-in grants only CAP_NET_ADMIN and AF_NETLINK"
+  pass "--enable-wireguard: drop-in grants only CAP_NET_ADMIN, AF_NETLINK and /etc/wireguard"
 else
-  fail "--enable-wireguard: drop-in grants only CAP_NET_ADMIN and AF_NETLINK"; cat "$work/out" >&2
+  fail "--enable-wireguard: drop-in grants only CAP_NET_ADMIN, AF_NETLINK and /etc/wireguard"; cat "$work/out" >&2
 fi
 
 # (l) invalid --wg-interfaces are rejected before anything changes
