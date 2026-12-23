@@ -186,8 +186,9 @@ function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
  * - the plugin needs the approved permission `executor.invoke`;
  * - the action comes from a fixed allowlist (no generic request exists);
  * - writes may only target the invoked resource itself, reads only its host
- *   (UniFi: its endpoint and site; Proxmox: its cluster);
- * - stop/restart (Proxmox: shutdown/reboot/stop) only if the invoked action is `destructive` and the user sent
+ *   (UniFi: its endpoint and site; Proxmox: its cluster; Kubernetes: its cluster
+ *   for namespace lists, its namespace for workload and pod lists);
+ * - stop/restart (Proxmox: shutdown/reboot/stop; Kubernetes: restart/scale) only if the invoked action is `destructive` and the user sent
  *   `confirm: true`; the core fetches the confirmation token itself and it
  *   never reaches the plugin;
  * - at most {@link MAX_EXECUTOR_CALLS_PER_INVOKE} calls, none after the deadline.
@@ -478,8 +479,6 @@ export class ExecutorBroker {
         return await this.executor.getProxmoxGuestStatus(actor, call.host, node, type, vmid);
       case 'proxmox.guest.start':
         return await this.executor.startProxmoxGuest(actor, call.host, node, type, vmid);
-      case 'proxmox.guest.shutdown':
-      case 'proxmox.guest.reboot':
       case 'k8s.cluster.list':
         return await this.executor.listKubernetesClusters(actor);
       case 'k8s.namespace.list':
@@ -532,6 +531,8 @@ export class ExecutorBroker {
           token,
         );
       }
+      case 'proxmox.guest.shutdown':
+      case 'proxmox.guest.reboot':
       case 'proxmox.guest.stop': {
         // The token is fetched here and goes straight to the executor, never to the plugin.
         const verb = call.action.slice('proxmox.guest.'.length) as ProxmoxDestructivePowerAction;
