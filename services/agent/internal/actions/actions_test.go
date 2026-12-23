@@ -235,7 +235,7 @@ func TestNewRejectsInvalidAllowlist(t *testing.T) {
 
 func TestRegistryHasTheFixedActions(t *testing.T) {
 	reg := newRegistry(t, &fakeRunner{})
-	want := []string{"host.service.status", "host.system.info", "wireguard.interface.list", "wireguard.peer.list"}
+	want := []string{"host.service.status", "host.system.info", "wireguard.interface.list", "wireguard.peer.add", "wireguard.peer.list", "wireguard.peer.remove"}
 	if got := reg.Names(); !reflect.DeepEqual(got, want) {
 		t.Errorf("names %v", got)
 	}

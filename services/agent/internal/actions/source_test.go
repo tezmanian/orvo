@@ -185,7 +185,7 @@ func TestRegistryNames(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := reg.Names()
-	if !reflect.DeepEqual(names, []string{"host.service.status", "host.system.info", "wireguard.interface.list", "wireguard.peer.list"}) {
+	if !reflect.DeepEqual(names, []string{"host.service.status", "host.system.info", "wireguard.interface.list", "wireguard.peer.add", "wireguard.peer.list", "wireguard.peer.remove"}) {
 		t.Fatalf("registry names: %v", names)
 	}
 	for _, n := range names {
@@ -197,5 +197,30 @@ func TestRegistryNames(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// No string literal in the agent may name wg subcommands or options that
+// handle key material ("genkey", "private-key", ...) or wg-quick. Key pairs
+// come from crypto/ecdh, keys never travel on a command line.
+func TestNoKeyCommandsOrWgQuick(t *testing.T) {
+	banned := []string{"genkey", "genpsk", "pubkey", "private-key", "preshared-key", "wg-quick", "syncconf", "setconf"}
+	for path, f := range sourceFiles(t) {
+		ast.Inspect(f, func(n ast.Node) bool {
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			s, err := strconv.Unquote(lit.Value)
+			if err != nil {
+				return true
+			}
+			for _, b := range banned {
+				if strings.Contains(strings.ToLower(s), b) {
+					t.Errorf("%s contains forbidden string %q", path, s)
+				}
+			}
+			return true
+		})
 	}
 }

@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -130,5 +132,87 @@ func TestWireGuardBrokenDumpIsGeneric(t *testing.T) {
 func TestNewRejectsInvalidWireGuardAllowlist(t *testing.T) {
 	if _, err := New(Options{WireGuardInterfaces: []string{"wg/0"}, Runner: &fakeRunner{}}); err == nil {
 		t.Error("accepted")
+	}
+}
+
+func newPeerRegistry(t *testing.T, r *wgFake) (*Registry, string) {
+	t.Helper()
+	dir := t.TempDir()
+	conf := "[Interface]\nPrivateKey = " + wgKey(0xAA) + "\nListenPort = 51820\n"
+	if err := os.WriteFile(filepath.Join(dir, "wg0.conf"), []byte(conf), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reg, err := New(Options{WireGuard: r, WireGuardInterfaces: []string{"wg0"}, WireGuardConfigDir: dir, Runner: &fakeRunner{}, ServiceTimeout: time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg, dir
+}
+
+func TestWireGuardPeerAddAndRemove(t *testing.T) {
+	r := &wgFake{out: wgDump(wgKey(0xAA), wgKey(0xBB))}
+	reg, dir := newPeerRegistry(t, r)
+	ctx := context.Background()
+
+	res := reg.Execute(ctx, ActionWireGuardPeerAdd, json.RawMessage(`{"interface":"wg0","allowedIps":["10.0.0.9/32"],"endpoint":"vpn.example.org:51820"}`))
+	if !res.OK {
+		t.Fatalf("add: %+v", res)
+	}
+	var got struct {
+		Interface  string   `json:"interface"`
+		PublicKey  string   `json:"publicKey"`
+		AllowedIPs []string `json:"allowedIps"`
+		PrivateKey string   `json:"privateKey"`
+		Config     string   `json:"config"`
+	}
+	if err := json.Unmarshal(res.Data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Interface != "wg0" || len(got.PrivateKey) != 44 || len(got.PublicKey) != 44 ||
+		!strings.Contains(got.Config, "PrivateKey = "+got.PrivateKey+"\n") || got.AllowedIPs[0] != "10.0.0.9/32" {
+		t.Fatalf("add result = %+v", got)
+	}
+	conf, _ := os.ReadFile(filepath.Join(dir, "wg0.conf"))
+	if strings.Contains(string(conf), got.PrivateKey) || !strings.Contains(string(conf), "PublicKey = "+got.PublicKey) {
+		t.Errorf("server config = %q", conf)
+	}
+	for _, c := range r.calls {
+		if strings.Contains(strings.Join(c, " "), got.PrivateKey) {
+			t.Errorf("private key passed to wg: %v", c)
+		}
+	}
+
+	rm := reg.Execute(ctx, ActionWireGuardPeerRemove, json.RawMessage(`{"interface":"wg0","publicKey":"`+got.PublicKey+`"}`))
+	if !rm.OK || string(rm.Data) != `{"removed":true}` {
+		t.Fatalf("remove: %+v", rm)
+	}
+	conf, _ = os.ReadFile(filepath.Join(dir, "wg0.conf"))
+	if strings.Contains(string(conf), got.PublicKey) {
+		t.Error("peer still in config")
+	}
+}
+
+func TestWireGuardPeerBadParamsStartNothing(t *testing.T) {
+	r := &wgFake{out: wgDump(wgKey(0xAA), wgKey(0xBB))}
+	reg, _ := newPeerRegistry(t, r)
+	for name, c := range map[string][2]string{
+		"add missing":      {ActionWireGuardPeerAdd, `{"interface":"wg0"}`},
+		"add unknown":      {ActionWireGuardPeerAdd, `{"interface":"wg0","allowedIps":["10.0.0.9/32"],"privateKey":"x"}`},
+		"add string":       {ActionWireGuardPeerAdd, `{"interface":"wg0","allowedIps":"10.0.0.9/32"}`},
+		"add bad cidr":     {ActionWireGuardPeerAdd, `{"interface":"wg0","allowedIps":["10.0.0.9/24"]}`},
+		"add bad iface":    {ActionWireGuardPeerAdd, `{"interface":"../wg0","allowedIps":["10.0.0.9/32"]}`},
+		"add other iface":  {ActionWireGuardPeerAdd, `{"interface":"wg1","allowedIps":["10.0.0.9/32"]}`},
+		"add bad endpoint": {ActionWireGuardPeerAdd, `{"interface":"wg0","allowedIps":["10.0.0.9/32"],"endpoint":"x"}`},
+		"rm missing":       {ActionWireGuardPeerRemove, `{"interface":"wg0"}`},
+		"rm bad key":       {ActionWireGuardPeerRemove, `{"interface":"wg0","publicKey":"abc"}`},
+		"rm unknown":       {ActionWireGuardPeerRemove, `{"interface":"wg0","publicKey":"` + wgKey(2) + `","x":1}`},
+		"rm other iface":   {ActionWireGuardPeerRemove, `{"interface":"wg1","publicKey":"` + wgKey(2) + `"}`},
+	} {
+		if res := reg.Execute(context.Background(), c[0], json.RawMessage(c[1])); res.OK {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	if n := r.callCount(); n != 0 {
+		t.Errorf("%d wg processes started for invalid input", n)
 	}
 }

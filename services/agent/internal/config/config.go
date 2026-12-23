@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -60,6 +61,9 @@ type Config struct {
 	// WireGuardInterfaces is the optional allowlist for the wireguard.*
 	// actions. Empty = every syntactically valid interface name is allowed.
 	WireGuardInterfaces []string `json:"wireguardInterfaces"`
+	// WireGuardConfigDir is where <iface>.conf lives for wireguard.peer.add and
+	// wireguard.peer.remove (optional, default /etc/wireguard). Absolute path.
+	WireGuardConfigDir string `json:"wireguardConfigDir"`
 }
 
 // Load reads and validates the configuration file at path. It fails closed if
@@ -126,6 +130,9 @@ func Parse(data []byte) (*Config, error) {
 			return nil, fmt.Errorf("config: duplicate wireguard interface %q", n)
 		}
 		seenIf[n] = true
+	}
+	if c.WireGuardConfigDir != "" && (!filepath.IsAbs(c.WireGuardConfigDir) || filepath.Clean(c.WireGuardConfigDir) != c.WireGuardConfigDir) {
+		return nil, errors.New("config: wireguardConfigDir must be a clean absolute path")
 	}
 	return &c, nil
 }
