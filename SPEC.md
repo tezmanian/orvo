@@ -194,7 +194,12 @@ These rules apply to every feature and every plugin:
   is enrolled with a one-time token and only runs fixed actions (ADR 0013).
   Read-only WireGuard queries `wireguard.interface.list` and `wireguard.peer.list`
   return parsed, validated fields only; private and preshared keys never leave
-  the agent.
+  the agent. `wireguard.peer.add` (operator) creates a peer with a fresh key
+  pair, adds it to the interface and to its config file and returns the private
+  key and the client `.conf` exactly once; `wireguard.peer.remove` (admin,
+  destructive, confirmation bound to host, interface and public key) deletes a
+  peer. Both are audited with host, interface, public key and allowed IPs only;
+  the private key is never logged, audited or stored.
   Admins create enrolment tokens, see enrolled agents and revoke them under
   Settings > Agents (admins only, revoking needs a confirmation).
   Lives in `services/agent`; installation: [docs/host-agent.md](docs/host-agent.md).

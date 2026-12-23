@@ -263,7 +263,8 @@ open jobs. A missing or defective list denies everything.
 
 **Actions.** `agents.token.create`, `agents.agent.list`, `agents.agent.revoke` (admin) and
 `host.system.info`, `host.service.status`, `wireguard.interface.list`,
-`wireguard.peer.list` (viewer, target = agent ID). The
+`wireguard.peer.list` (viewer, target = agent ID), `wireguard.peer.add`
+(operator) and `wireguard.peer.remove` (admin, destructive). The
 `unit` parameter of `host.service.status` must be on the allowlist
 `<data-dir>/agent-services.json` (`{"units":["sshd.service"]}`, default empty =
 everything rejected; mode must not allow group/other writes). Agent answers are
@@ -278,6 +279,21 @@ strictly (`internal/agentreg/wireguard.go`): public keys are base64 of 32
 bytes, endpoints `host:port` IPs, allowed IPs canonical CIDRs, counters bounded,
 and any unknown field (such as a key field) makes the whole answer
 `ErrInvalidResult`.
+
+`wireguard.peer.add` takes `interface`, `allowedIps` (comma separated, at most 8
+canonical CIDRs, no default route) and optional `endpoint`; the executor checks
+them again and forwards `allowedIps` as a list. Its answer must have exactly
+`interface`, `publicKey`, `allowedIps`, `privateKey`, `config` and match the
+request; the type `WireGuardPeerAdded` redacts itself in `fmt` and `slog`.
+`wireguard.peer.remove` takes `interface` and `publicKey` and is destructive:
+the confirmation token (ADR 0009) is bound to user, action, target (agent ID,
+that is the host) and the digest of the params (interface and public key), so a
+token for another host, interface or key is refused and consumed. Its answer is
+exactly `{"removed":true}`. Audit details (`interface`, `public_key`,
+`allowed_ips`) are the only params-derived fields in the audit entry; the
+result, in particular the private key and the config, is never audited or
+logged. The hub keeps a job only until it completes, times out or the agent is
+revoked; a late answer finds no job and is dropped.
 
 ### Agent administration (API and web)
 
@@ -348,14 +364,17 @@ its own client certificate; there is no infrastructure token on the host.
   must match the unit name pattern (no leading `-`) **and** be on the local
   allowlist `units` of the agent configuration (second line of defence next to
   the executor's allowlist; empty = everything rejected).
-  `wireguard.interface.list` and `wireguard.peer.list` are described below.
+  The four `wireguard.*` actions are described below.
 - **Exec paths.** `internal/actions/runner.go` calls
   `/usr/bin/systemctl show --no-pager --property=ActiveState,SubState -- <unit>`
   directly (no shell, environment `LC_ALL=C`, 5 s timeout, 4 KiB output);
   `internal/wireguard/runner.go` is the only other one (`/usr/bin/wg`). A
   source test fails if `os/exec` appears anywhere else, if shell strings
-  appear, or if the registry contains other than the fixed actions. Exactly two
-  processes can be started: `systemctl show` and `wg show <iface> dump`.
+  appear, or if the registry contains other than the fixed actions. A string
+  check also fails on `genkey`, `private-key`, `preshared-key` and `wg-quick`.
+  Exactly four argument forms can be started: `systemctl show`,
+  `wg show <iface> dump`, `wg set <iface> peer <pubkey> allowed-ips <cidrs>` and
+  `wg set <iface> peer <pubkey> remove`.
 - **WireGuard read actions.** `wireguard.interface.list` (optional `interface`;
   without it every interface of the optional allowlist
   `wireguardInterfaces`) and `wireguard.peer.list` (`interface` required).
@@ -371,6 +390,31 @@ its own client certificate; there is no infrastructure token on the host.
   `wg show` needs `CAP_NET_ADMIN` and netlink sockets: the installer grants
   them only through the optional drop-in `--enable-wireguard`, a deliberate
   and narrow exception to the empty capability set of ADR 0013.
+- **WireGuard peer actions.** `wireguard.peer.add` and `wireguard.peer.remove`
+  (same allowlist and name checks, all values validated before any process).
+  Keys: `GenerateKeyPair` (`crypto/ecdh` X25519, private key as `[]byte`, wiped
+  after use), `ValidPublicKey` (base64, 32 bytes), allowed IPs as canonical CIDRs
+  (`netip`, at most 8, no default route). `wg set` gets only the public key and
+  the CIDRs. **Config editor** (`internal/wireguard/config.go`): reads
+  `<dir>/<iface>.conf` (default `/etc/wireguard`, `O_NOFOLLOW`, path from the
+  validated name only), adds or removes whole `[Peer]` sections (only
+  `PublicKey` and `AllowedIPs` are written, never a private or preshared key)
+  and leaves all other bytes untouched. Strict parser: unknown sections, stray
+  lines, a `[Peer]` without exactly one valid `PublicKey`, NUL, lone CR or mixed
+  line endings are errors, not guesses. Write: `<iface>.conf.bak` (0600), temp
+  file in the same directory (0600), fsync, rename, fsync of the directory.
+  **Order:** validate, key pair, config (with backup), `wg set`; if `wg set`
+  fails the config is restored from memory (`ErrManualCheck` if that fails
+  too). A crash between the two steps leaves file and runtime out of step; there
+  is no two-phase commit. **Secret handling:** the answer of `peer.add`
+  (`AddResult`) serialises the private key and the client config once from byte
+  buffers that are wiped after marshalling; the client does not retry or cache
+  results (a failed send drops it); error texts are generic. The key is still
+  a Go string in the executor and API, so copies can stay in memory until
+  overwritten by the garbage collector (documented residual risk). Systemd: the
+  `--enable-wireguard` drop-in adds `ReadWritePaths=-/etc/wireguard`, a
+  deliberate exception to ADR 0013 (see `docs/host-agent.md`, which also
+  explains the file permissions the operator has to set).
 
 #### Installation of the agent
 
