@@ -1,4 +1,5 @@
 import { CURRENT_MANIFEST_VERSION } from '@orvo/plugin-sdk';
+import { isIPv4, isIPv6 } from 'node:net';
 import { z } from 'zod';
 
 /**
@@ -215,10 +216,14 @@ export const EXECUTOR_ACTIONS = [
   'k8s.pod.list',
   'k8s.workload.restart',
   'k8s.workload.scale',
+  'wireguard.interface.list',
+  'wireguard.peer.list',
+  'wireguard.peer.add',
+  'wireguard.peer.remove',
 ] as const;
 export type ExecutorAction = (typeof EXECUTOR_ACTIONS)[number];
 
-const hostPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+export const hostPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 const containerPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 /** UniFi site name; same pattern as the executor. */
 export const sitePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -246,6 +251,119 @@ export const K8S_KINDS = ['deployment', 'statefulset', 'daemonset'] as const;
 export const K8S_MIN_REPLICAS = 0;
 export const K8S_MAX_REPLICAS = 50;
 
+/**
+ * WireGuard interface name. Narrower than the agent's pattern on purpose: `=`
+ * and `+` cannot appear in resource ids. `.`, `..`, `all` and `interfaces` are
+ * rejected like the executor does.
+ */
+export const wireguardInterfacePattern = /^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}$/;
+const WIREGUARD_RESERVED_INTERFACES = new Set(['.', '..', 'all', 'interfaces']);
+export function isWireGuardInterface(name: string): boolean {
+  return wireguardInterfacePattern.test(name) && !WIREGUARD_RESERVED_INTERFACES.has(name);
+}
+
+/** Standard base64 of a 32 byte key (44 characters, one `=`). */
+export const wireguardPublicKeyPattern = /^[A-Za-z0-9+/]{43}=$/;
+/** Strict check: pattern, 32 bytes after decoding and no non-canonical trailing bits. */
+export function isWireGuardKey(key: string): boolean {
+  if (!wireguardPublicKeyPattern.test(key)) return false;
+  const raw = Buffer.from(key, 'base64');
+  return raw.length === 32 && raw.toString('base64') === key;
+}
+
+/** Coarse shape of the allowed-ips list; exact checks are {@link parseWireGuardAllowedIps}. */
+const wireguardAllowedIpsPattern = /^[0-9A-Fa-f:.]+\/[0-9]{1,3}(,[0-9A-Fa-f:.]+\/[0-9]{1,3}){0,7}$/;
+/** Coarse shape of an endpoint; exact checks are {@link isWireGuardEndpoint}. */
+const wireguardEndpointPattern = /^[A-Za-z0-9.:[\]-]{3,261}$/;
+export const WIREGUARD_MAX_ALLOWED_IPS = 8;
+
+function ipv4ToBigInt(addr: string): bigint | undefined {
+  const parts = addr.split('.');
+  if (parts.length !== 4) return undefined;
+  let value = 0n;
+  for (const part of parts) {
+    if (!/^(0|[1-9][0-9]{0,2})$/.test(part) || Number(part) > 255) return undefined;
+    value = (value << 8n) | BigInt(part);
+  }
+  return value;
+}
+
+function ipv6ToBigInt(addr: string): { value: bigint; canonical: string } | undefined {
+  // IPv4-mapped notation is refused: the executor would print it differently.
+  if (!isIPv6(addr) || addr.includes('.') || addr.includes('%')) return undefined;
+  let canonical: string;
+  try {
+    canonical = new URL(`http://[${addr}]/`).hostname.slice(1, -1);
+  } catch {
+    return undefined;
+  }
+  const compressed = canonical.includes('::');
+  const [head = '', tail = ''] = canonical.split('::');
+  const split = (part: string) => (part === '' ? [] : part.split(':'));
+  const headGroups = split(head);
+  const tailGroups = compressed ? split(tail) : [];
+  const fill = compressed ? 8 - headGroups.length - tailGroups.length : 0;
+  const groups = [...headGroups, ...Array<string>(fill).fill('0'), ...tailGroups];
+  if (groups.length !== 8) return undefined;
+  let value = 0n;
+  for (const g of groups) value = (value << 16n) | BigInt(`0x${g}`);
+  return { value, canonical };
+}
+
+/**
+ * Parses the comma separated allowed-ips list like the executor
+ * (`parsePeerAllowedIPs`): 1..8 canonical prefixes (host bits zero, written the
+ * way Go prints them), no default route, no duplicates. Returns the list or
+ * undefined.
+ */
+export function parseWireGuardAllowedIps(value: string): string[] | undefined {
+  if (!wireguardAllowedIpsPattern.test(value)) return undefined;
+  const parts = value.split(',');
+  if (parts.length > WIREGUARD_MAX_ALLOWED_IPS) return undefined;
+  const seen = new Set<string>();
+  for (const cidr of parts) {
+    const slash = cidr.indexOf('/');
+    const addr = cidr.slice(0, slash);
+    const rawBits = cidr.slice(slash + 1);
+    if (!/^(0|[1-9][0-9]{0,2})$/.test(rawBits)) return undefined;
+    const bits = Number(rawBits);
+    let width: number;
+    let numeric: bigint | undefined;
+    let text: string | undefined;
+    if (addr.includes(':')) {
+      width = 128;
+      const v6 = ipv6ToBigInt(addr);
+      numeric = v6?.value;
+      text = v6?.canonical;
+    } else {
+      width = 32;
+      numeric = ipv4ToBigInt(addr);
+      text = addr;
+    }
+    if (numeric === undefined || text !== addr) return undefined;
+    if (bits < 1 || bits > width) return undefined;
+    if ((numeric & ((1n << BigInt(width - bits)) - 1n)) !== 0n) return undefined;
+    if (seen.has(cidr)) return undefined;
+    seen.add(cidr);
+  }
+  return parts;
+}
+
+const hostnameRe = /^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/;
+/** `host:port`; IPv6 in brackets, DNS names allowed, port 1-65535 without leading zeros. */
+export function isWireGuardEndpoint(value: string): boolean {
+  if (!wireguardEndpointPattern.test(value)) return false;
+  const bracket = /^\[([0-9A-Fa-f:.]+)\]:([0-9]{1,5})$/.exec(value);
+  const plain = /^([^:[\]]+):([0-9]{1,5})$/.exec(value);
+  const match = bracket ?? plain;
+  if (!match) return false;
+  const [, host = '', port = ''] = match;
+  if (!/^[1-9][0-9]*$/.test(port) || Number(port) > 65535) return false;
+  if (bracket) return isIPv6(host);
+  if (isIPv4(host)) return true;
+  return hostnameRe.test(host) && !host.includes('..');
+}
+
 const ARG_FIELDS = [
   'id',
   'all',
@@ -258,12 +376,17 @@ const ARG_FIELDS = [
   'kind',
   'name',
   'replicas',
+  'interface',
+  'allowedIps',
+  'endpoint',
+  'publicKey',
 ] as const;
 const ALLOWED_ARGS: Record<string, readonly (typeof ARG_FIELDS)[number][]> = {
   docker: ['id', 'all'],
   unifi: ['site', 'mac'],
   proxmox: ['node', 'type', 'vmid'],
   k8s: ['namespace', 'kind', 'name', 'replicas'],
+  wireguard: ['interface', 'allowedIps', 'endpoint', 'publicKey'],
 };
 
 /**
@@ -271,7 +394,8 @@ const ALLOWED_ARGS: Record<string, readonly (typeof ARG_FIELDS)[number][]> = {
  * the actor comes from the invoke context, the plugin from the connection.
  * Which `args` fields are allowed depends on the action family: Docker actions
  * take `id`/`all` only, UniFi actions `site`/`mac` only, Proxmox actions
- * `node`/`type`/`vmid` only, Kubernetes actions `namespace`/`kind`/`name`/`replicas` only.
+ * `node`/`type`/`vmid` only, Kubernetes actions `namespace`/`kind`/`name`/`replicas` only,
+ * WireGuard actions `interface`/`allowedIps`/`endpoint`/`publicKey` only.
  */
 export const executorInvokeParamsSchema = z
   .object({
@@ -295,6 +419,14 @@ export const executorInvokeParamsSchema = z
         kind: z.enum(K8S_KINDS).optional(),
         name: z.string().max(K8S_MAX_NAME_LENGTH).regex(k8sNamePattern).optional(),
         replicas: z.number().int().optional(),
+        interface: z
+          .string()
+          .regex(wireguardInterfacePattern)
+          .refine(isWireGuardInterface)
+          .optional(),
+        allowedIps: z.string().max(400).regex(wireguardAllowedIpsPattern).optional(),
+        endpoint: z.string().regex(wireguardEndpointPattern).optional(),
+        publicKey: z.string().refine(isWireGuardKey).optional(),
       })
       .strict()
       .default({}),

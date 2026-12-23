@@ -1,6 +1,7 @@
 package client
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -10,13 +11,16 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"io"
+	"log/slog"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -105,6 +109,8 @@ type listener struct {
 	onPoll func(n int, w http.ResponseWriter, r *http.Request)
 	// onResult is called after a result was stored.
 	onResult func()
+	// resultStatus is the status of result posts (default 204).
+	resultStatus int
 }
 
 func newListener(t *testing.T, serverCA, clientCA *testCA, adjust func(*tls.Config)) *listener {
@@ -136,8 +142,12 @@ func newListener(t *testing.T, serverCA, clientCA *testCA, adjust func(*tls.Conf
 		l.mu.Lock()
 		l.results = append(l.results, body)
 		cb := l.onResult
+		status := http.StatusNoContent
+		if l.resultStatus != 0 {
+			status = l.resultStatus
+		}
 		l.mu.Unlock()
-		w.WriteHeader(http.StatusNoContent)
+		w.WriteHeader(status)
 		if cb != nil {
 			cb()
 		}
@@ -491,5 +501,44 @@ func TestRunValidatesConfig(t *testing.T) {
 	}
 	if err := Run(context.Background(), Config{ExecutorURL: "https://127.0.0.1:1", Actions: &fakeActions{}}); err == nil {
 		t.Error("missing material accepted")
+	}
+}
+
+// A result with a one-time secret (wireguard.peer.add) is posted at most once:
+// when the post fails it is dropped, not retried, and never logged.
+func TestSecretResultIsNotRetriedOrLogged(t *testing.T) {
+	const secret = "SECRET-PRIVATE-KEY"
+	ca := newTestCA(t)
+	l := newListener(t, ca, ca, nil)
+	l.resultStatus = http.StatusInternalServerError
+	l.onPoll = func(n int, w http.ResponseWriter, _ *http.Request) {
+		if n == 1 {
+			writeJob(w, jobJSON(testJob, actions.ActionWireGuardPeerAdd))
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logs bytes.Buffer
+	fa := &fakeActions{res: actions.Result{OK: true, Data: json.RawMessage(`{"privateKey":"` + secret + `"}`)}}
+	err := Run(ctx, Config{
+		ExecutorURL: l.srv.URL, Material: ca.material(t), Actions: fa,
+		Logger: slog.New(slog.NewTextHandler(&logs, nil)),
+		Sleep:  func(context.Context, time.Duration) error { cancel(); return errors.New("stop") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.results) != 1 {
+		t.Errorf("result posted %d times, want exactly once", len(l.results))
+	}
+	if strings.Contains(logs.String(), secret) {
+		t.Error("secret found in the agent log")
+	}
+	if got := fa.callList(); len(got) != 1 {
+		t.Errorf("job executed %d times", len(got))
 	}
 }

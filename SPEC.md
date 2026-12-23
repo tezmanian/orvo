@@ -200,6 +200,19 @@ These rules apply to every feature and every plugin:
 - **Host agent**: small Go program on a host for things that have no API, e.g.
   WireGuard configuration. It connects to the executor itself (mTLS, pull),
   is enrolled with a one-time token and only runs fixed actions (ADR 0013).
+  Read-only WireGuard queries `wireguard.interface.list` and `wireguard.peer.list`
+  return parsed, validated fields only; private and preshared keys never leave
+  the agent. `wireguard.peer.add` (operator) creates a peer with a fresh key
+  pair, adds it to the interface and to its config file and returns the private
+  key and the client `.conf` exactly once; `wireguard.peer.remove` (admin,
+  destructive, confirmation bound to host, interface and public key) deletes a
+  peer. Both are audited with host, interface, public key and allowed IPs only;
+  the private key is never logged, audited or stored.
+  Plugins reach these four actions through the API's executor broker with a
+  narrow scope (the host and interface of the invoked resource; `peer.add` on an
+  interface resource, `peer.remove` only on the peer itself and only with
+  `confirm: true`). The confirmation token never reaches the plugin; the add
+  result goes to the caller only and is not kept by the API.
   Admins create enrolment tokens, see enrolled agents and revoke them under
   Settings > Agents (admins only, revoking needs a confirmation).
   Lives in `services/agent`; installation: [docs/host-agent.md](docs/host-agent.md).

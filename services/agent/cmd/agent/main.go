@@ -260,7 +260,7 @@ func runAgent(args []string, e env) int {
 		fmt.Fprintln(e.err, "agent: not enrolled or state unusable:", err)
 		return exitFailure
 	}
-	registry, err := actions.New(actions.Options{Units: cfg.Units})
+	registry, err := actions.New(actions.Options{Units: cfg.Units, WireGuardInterfaces: cfg.WireGuardInterfaces, WireGuardConfigDir: cfg.WireGuardConfigDir})
 	if err != nil {
 		fmt.Fprintln(e.err, "agent:", err)
 		return exitFailure

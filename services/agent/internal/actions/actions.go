@@ -1,8 +1,11 @@
 // Package actions contains the fixed set of actions the agent can execute.
 //
-// There is no generic command or shell action: the registry has exactly two
-// entries, unknown actions are rejected without running anything, and every
-// parameter is decoded strictly and validated.
+// There is no generic command or shell action: the registry is a small fixed
+// set (host.system.info, host.service.status, the read-only
+// wireguard.interface.list / wireguard.peer.list and the config-changing
+// wireguard.peer.add / wireguard.peer.remove), unknown actions are
+// rejected without running anything, and every parameter is decoded strictly
+// and validated.
 package actions
 
 import (
@@ -16,12 +19,18 @@ import (
 	"time"
 
 	"github.com/tezmanian/orvo/services/agent/internal/config"
+	"github.com/tezmanian/orvo/services/agent/internal/wireguard"
 )
 
 // Action names, identical to the names registered by the executor.
 const (
 	ActionSystemInfo    = "host.system.info"
 	ActionServiceStatus = "host.service.status"
+
+	ActionWireGuardInterfaceList = "wireguard.interface.list"
+	ActionWireGuardPeerList      = "wireguard.peer.list"
+	ActionWireGuardPeerAdd       = "wireguard.peer.add"
+	ActionWireGuardPeerRemove    = "wireguard.peer.remove"
 )
 
 // DefaultServiceTimeout limits one systemctl query.
@@ -43,6 +52,13 @@ type Options struct {
 	Runner Runner
 	// ServiceTimeout limits a systemctl query (default DefaultServiceTimeout).
 	ServiceTimeout time.Duration
+	// WireGuardInterfaces is the optional allowlist for the wireguard.*
+	// actions (empty = any valid interface name).
+	WireGuardInterfaces []string
+	// WireGuard executes the fixed wg forms (default: wireguard.WgRunner).
+	WireGuard wireguard.Runner
+	// WireGuardConfigDir holds <iface>.conf (default /etc/wireguard).
+	WireGuardConfigDir string
 	// Info holds the files read by host.system.info (default: the real ones).
 	Info InfoSources
 }
@@ -76,9 +92,19 @@ func New(o Options) (*Registry, error) {
 	}
 	info := o.Info.withDefaults()
 	svc := &serviceHandler{allowed: allowed, runner: o.Runner, timeout: o.ServiceTimeout}
+	wg, err := wireguard.NewService(o.WireGuardInterfaces, o.WireGuard, 0)
+	if err != nil {
+		return nil, fmt.Errorf("actions: %w", err)
+	}
+	wg.UseConfig(wireguard.NewConfigStore(o.WireGuardConfigDir))
+	wgh := &wireguardHandler{svc: wg}
 	return &Registry{handlers: map[string]handler{
-		ActionSystemInfo:    info.handle,
-		ActionServiceStatus: svc.handle,
+		ActionSystemInfo:             info.handle,
+		ActionServiceStatus:          svc.handle,
+		ActionWireGuardInterfaceList: wgh.interfaceList,
+		ActionWireGuardPeerList:      wgh.peerList,
+		ActionWireGuardPeerAdd:       wgh.peerAdd,
+		ActionWireGuardPeerRemove:    wgh.peerRemove,
 	}}, nil
 }
 
@@ -108,6 +134,10 @@ func (r *Registry) Execute(ctx context.Context, action string, params json.RawMe
 		return Result{Error: "action failed"}
 	}
 	data, err := json.Marshal(out)
+	// Results with secrets (peer.add) are wiped once serialised.
+	if w, ok := out.(interface{ Wipe() }); ok {
+		defer w.Wipe()
+	}
 	if err != nil {
 		return Result{Error: "action failed"}
 	}

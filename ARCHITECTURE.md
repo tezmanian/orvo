@@ -28,7 +28,7 @@ reasoning are in [docs/decisions](docs/decisions).
 | `packages/plugin-sdk` | TypeScript        | Plugin manifest v1 (zod + JSON Schema) shared by API and plugins.                      |
 | `plugins/*`           | TypeScript (any)  | Plugins (Docker, Proxmox, Tailscale, ...). `plugins/docker`, `unifi`, `proxmox` exist. |
 | `services/executor`   | Go (stdlib first) | Credential vault and the only component that talks to infrastructure APIs.             |
-| `services/agent`      | Go (stdlib only)  | Host agent: enrols once, then runs two fixed host actions for the executor.            |
+| `services/agent`      | Go (stdlib only)  | Host agent: enrols once, then runs fixed host actions for the executor.                |
 
 ### Web app shell
 
@@ -262,7 +262,9 @@ request, like ADR 0008), marks the agent revoked and ends its waiting polls and
 open jobs. A missing or defective list denies everything.
 
 **Actions.** `agents.token.create`, `agents.agent.list`, `agents.agent.revoke` (admin) and
-`host.system.info`, `host.service.status` (viewer, target = agent ID). The
+`host.system.info`, `host.service.status`, `wireguard.interface.list`,
+`wireguard.peer.list` (viewer, target = agent ID), `wireguard.peer.add`
+(operator) and `wireguard.peer.remove` (admin, destructive). The
 `unit` parameter of `host.service.status` must be on the allowlist
 `<data-dir>/agent-services.json` (`{"units":["sshd.service"]}`, default empty =
 everything rejected; mode must not allow group/other writes). Agent answers are
@@ -270,6 +272,28 @@ checked against a fixed schema (`os`, `kernel`, `uptimeSeconds`; `unit`,
 `activeState`, `subState`). Per agent at most 8 queued and 16 open jobs; a
 job waits 30 s for an answer (`upstream_unavailable` if the agent does not
 poll). Enrolment attempts are written to the audit log, never the token.
+The `interface` parameter of the two WireGuard actions must be a valid Linux
+interface name (`^[A-Za-z0-9_=+.][A-Za-z0-9_=+.-]{0,14}$`, not `.`/`..`); it is
+optional for `wireguard.interface.list`. Their answers are validated again
+strictly (`internal/agentreg/wireguard.go`): public keys are base64 of 32
+bytes, endpoints `host:port` IPs, allowed IPs canonical CIDRs, counters bounded,
+and any unknown field (such as a key field) makes the whole answer
+`ErrInvalidResult`.
+
+`wireguard.peer.add` takes `interface`, `allowedIps` (comma separated, at most 8
+canonical CIDRs, no default route) and optional `endpoint`; the executor checks
+them again and forwards `allowedIps` as a list. Its answer must have exactly
+`interface`, `publicKey`, `allowedIps`, `privateKey`, `config` and match the
+request; the type `WireGuardPeerAdded` redacts itself in `fmt` and `slog`.
+`wireguard.peer.remove` takes `interface` and `publicKey` and is destructive:
+the confirmation token (ADR 0009) is bound to user, action, target (agent ID,
+that is the host) and the digest of the params (interface and public key), so a
+token for another host, interface or key is refused and consumed. Its answer is
+exactly `{"removed":true}`. Audit details (`interface`, `public_key`,
+`allowed_ips`) are the only params-derived fields in the audit entry; the
+result, in particular the private key and the config, is never audited or
+logged. The hub keeps a job only until it completes, times out or the agent is
+revoked; a late answer finds no job and is dropped.
 
 ### Agent administration (API and web)
 
@@ -334,17 +358,63 @@ its own client certificate; there is no infrastructure token on the host.
   exponentially with jitter from 1 s to 60 s, reset after a success. A `403`
   (certificate revoked or unknown) ends the process with exit code 3 instead of
   retrying. SIGTERM/SIGINT stop it cleanly.
-- **Actions.** Exactly `host.system.info` (OS from `/etc/os-release`, kernel
+- **Actions.** A fixed set: `host.system.info` (OS from `/etc/os-release`, kernel
   from `/proc`, uptime from `/proc/uptime`) and `host.service.status`. Unknown
   actions are answered with an error result without running anything. A unit
   must match the unit name pattern (no leading `-`) **and** be on the local
   allowlist `units` of the agent configuration (second line of defence next to
   the executor's allowlist; empty = everything rejected).
-- **Only exec path.** `internal/actions/runner.go` calls
+  The four `wireguard.*` actions are described below.
+- **Exec paths.** `internal/actions/runner.go` calls
   `/usr/bin/systemctl show --no-pager --property=ActiveState,SubState -- <unit>`
-  directly (no shell, environment `LC_ALL=C`, 5 s timeout, 4 KiB output). A
+  directly (no shell, environment `LC_ALL=C`, 5 s timeout, 4 KiB output);
+  `internal/wireguard/runner.go` is the only other one (`/usr/bin/wg`). A
   source test fails if `os/exec` appears anywhere else, if shell strings
-  appear, or if the registry contains more than the two actions.
+  appear, or if the registry contains other than the fixed actions. A string
+  check also fails on `genkey`, `private-key`, `preshared-key` and `wg-quick`.
+  Exactly four argument forms can be started: `systemctl show`,
+  `wg show <iface> dump`, `wg set <iface> peer <pubkey> allowed-ips <cidrs>` and
+  `wg set <iface> peer <pubkey> remove`.
+- **WireGuard read actions.** `wireguard.interface.list` (optional `interface`;
+  without it every interface of the optional allowlist
+  `wireguardInterfaces`) and `wireguard.peer.list` (`interface` required).
+  `internal/wireguard` runs `/usr/bin/wg show <iface> dump` (no shell, 5 s,
+  256 KiB output, stderr discarded) only when such an action arrives. The
+  interface name is validated (Linux ifname rules, at most 15 bytes) and
+  checked against the allowlist **before** a process starts. The dump parser
+  skips the private key and the preshared keys by position, so they are never
+  converted, stored, logged or returned; the output buffer is wiped after
+  parsing. The result consists of fixed, validated fields (public key, listen
+  port, fwmark, peer count; endpoint, allowed IPs, handshake, transfer,
+  keepalive). Any malformed line gives the generic error `action failed`.
+  `wg show` needs `CAP_NET_ADMIN` and netlink sockets: the installer grants
+  them only through the optional drop-in `--enable-wireguard`, a deliberate
+  and narrow exception to the empty capability set of ADR 0013.
+- **WireGuard peer actions.** `wireguard.peer.add` and `wireguard.peer.remove`
+  (same allowlist and name checks, all values validated before any process).
+  Keys: `GenerateKeyPair` (`crypto/ecdh` X25519, private key as `[]byte`, wiped
+  after use), `ValidPublicKey` (base64, 32 bytes), allowed IPs as canonical CIDRs
+  (`netip`, at most 8, no default route). `wg set` gets only the public key and
+  the CIDRs. **Config editor** (`internal/wireguard/config.go`): reads
+  `<dir>/<iface>.conf` (default `/etc/wireguard`, `O_NOFOLLOW`, path from the
+  validated name only), adds or removes whole `[Peer]` sections (only
+  `PublicKey` and `AllowedIPs` are written, never a private or preshared key)
+  and leaves all other bytes untouched. Strict parser: unknown sections, stray
+  lines, a `[Peer]` without exactly one valid `PublicKey`, NUL, lone CR or mixed
+  line endings are errors, not guesses. Write: `<iface>.conf.bak` (0600), temp
+  file in the same directory (0600), fsync, rename, fsync of the directory.
+  **Order:** validate, key pair, config (with backup), `wg set`; if `wg set`
+  fails the config is restored from memory (`ErrManualCheck` if that fails
+  too). A crash between the two steps leaves file and runtime out of step; there
+  is no two-phase commit. **Secret handling:** the answer of `peer.add`
+  (`AddResult`) serialises the private key and the client config once from byte
+  buffers that are wiped after marshalling; the client does not retry or cache
+  results (a failed send drops it); error texts are generic. The key is still
+  a Go string in the executor and API, so copies can stay in memory until
+  overwritten by the garbage collector (documented residual risk). Systemd: the
+  `--enable-wireguard` drop-in adds `ReadWritePaths=-/etc/wireguard`, a
+  deliberate exception to ADR 0013 (see `docs/host-agent.md`, which also
+  explains the file permissions the operator has to set).
 
 #### Installation of the agent
 
@@ -1335,10 +1405,12 @@ action, host, args }` with `action` from the fixed list
   `unifi.{site.list,device.list,client.list,device.restart}` and
   `proxmox.{cluster.status,node.list,guest.list,guest.status,guest.start,guest.shutdown,guest.reboot,guest.stop}`;
   `k8s.{cluster.list,namespace.list,workload.list,pod.list,workload.restart,workload.scale}`;
+  `wireguard.{interface.list,peer.list,peer.add,peer.remove}`;
   strict schema.
   `args` is checked per action family: Docker actions take `id`/`all` only,
   UniFi actions `site`/`mac` only, Proxmox actions `node`/`type`/`vmid` only,
-  Kubernetes actions `namespace`/`kind`/`name`/`replicas` only
+  Kubernetes actions `namespace`/`kind`/`name`/`replicas` only, WireGuard actions
+  `interface`/`allowedIps`/`endpoint`/`publicKey` only
   (the other families' fields are rejected). `node` matches the executor's node
   pattern, `type` is `qemu` or `lxc` (`all` only as filter of
   `proxmox.guest.list`), `vmid` an integer 100..999999999.
@@ -1420,6 +1492,43 @@ action, host, args }` with `action` from the fixed list
   log-stream path (#90/#91); until it exists, this is a follow-up. Other
   families' actions on a Kubernetes resource and the reverse are `out_of_scope`.
   `proxmox.guest` resource and the reverse are `out_of_scope`.
+  WireGuard: `wireguard.{interface.list,peer.list,peer.add,peer.remove}` (nothing
+  else with the prefix `wireguard.`). `host` is the id of the host agent (the
+  executor's target). Args: `interface`, `allowedIps`, `endpoint`, `publicKey`
+  (wireguard actions only, and these fields are rejected on other families).
+  `interface` matches `^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}$` and is not `.`, `..`,
+  `all` or `interfaces`; this is deliberately narrower than the agent's pattern
+  (`=` and `+` cannot appear in resource ids). `publicKey` is standard base64 of
+  32 bytes. `allowedIps` is a comma separated list of 1..8 canonical CIDRs
+  (host bits zero, no default route, no duplicates, like the executor);
+  `endpoint` is `host:port` (IPv6 in brackets, port 1..65535). The broker checks
+  the value ranges of `allowedIps` and `endpoint` (audited `invalid_args`).
+  Two resource kinds: `wireguard.interface` has the id `<host>:<iface>`,
+  `wireguard.peer` has `<host>:<iface>:<key>`. Because `/` is a segment separator
+  of resource ids, the key in the id is base64url without padding (43
+  characters, `-`/`_`); the broker converts it exactly to standard base64 for
+  comparisons and rejects anything that is not 32 bytes after decoding. Existing
+  id rules are unchanged (ids of the form `<32 hex>:<iface>:<key>` fit into the
+  100 character limit). Scope: `host` must be the host of the resource. Reads
+  are limited to the resource's interface: `peer.list` needs `interface`, and
+  `interface.list` without `interface` is sent to the executor with the
+  resource's interface (the request is narrowed, the answer is not filtered
+  afterwards). `peer.add` cannot be scoped to a peer that does not exist yet, so
+  it is allowed on a `wireguard.interface` resource only, with `interface` equal
+  to the resource's and `allowedIps` required (`endpoint` optional).
+  `peer.remove` only on a `wireguard.peer` resource itself (`interface` and
+  `publicKey` equal), and only if the invoked action is `destructive` and the
+  user sent `confirm: true`. The core requests the token itself
+  (`requestWireGuardPeerRemoveConfirmation`, one shared function builds the
+  params of token request and action) and passes it only to the executor. `peer.add`
+  and `peer.remove` are audited (`interface`, `publicKey`, `allowedIps`,
+  resource kind/id); the result of `peer.add` (private key, `.conf`) is returned
+  to the caller unchanged and exactly once: it is not part of any audit entry,
+  log line, error text, cache or database row of the API. The client keeps the
+  result out of `toString`/`util.inspect`, and audit redaction also masks
+  `privateKey`, `presharedKey` and config-like keys as defence in depth
+  (key names only). Other families' actions on a WireGuard resource and the
+  reverse are `out_of_scope`.
 - **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
   target = plugin id, details: action id, resource kind/id, result or rejection
   reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`
