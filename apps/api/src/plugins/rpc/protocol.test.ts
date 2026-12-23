@@ -11,6 +11,7 @@ import {
   isCoreMethod,
   isPluginMethod,
   parseMessage,
+  resourceIdSchema,
 } from './protocol.js';
 
 describe('parseMessage', () => {
@@ -234,5 +235,118 @@ describe('invoke schemas', () => {
         }),
       ).toEqual({ ...base, action: 'docker.container.inspect', args: { id: 'c1' } });
     });
+  });
+});
+
+describe('Kubernetes actions and resource ids', () => {
+  const base = { invokeId: 'i1', host: 'prod' };
+  const parse = (action: string, args: object) =>
+    executorInvokeParamsSchema.safeParse({ ...base, action, args });
+
+  it('accepts the six k8s actions with their args and not k8s.pod.logs', () => {
+    expect(parse('k8s.cluster.list', {}).success).toBe(true);
+    expect(parse('k8s.namespace.list', {}).success).toBe(true);
+    expect(parse('k8s.workload.list', { namespace: 'shop', kind: 'daemonset' }).success).toBe(true);
+    expect(parse('k8s.pod.list', { namespace: 'shop' }).success).toBe(true);
+    expect(
+      parse('k8s.workload.restart', { namespace: 'shop', kind: 'deployment', name: 'web.v1' })
+        .success,
+    ).toBe(true);
+    expect(
+      parse('k8s.workload.scale', {
+        namespace: 'shop',
+        kind: 'statefulset',
+        name: 'db',
+        replicas: 0,
+      }).success,
+    ).toBe(true);
+    expect(parse('k8s.pod.logs', { namespace: 'shop' }).success).toBe(false);
+    expect(parse('k8s.workload.exec', {}).success).toBe(false);
+  });
+
+  it('rejects malformed k8s args', () => {
+    for (const args of [
+      { namespace: 'Shop' },
+      { namespace: 'a'.repeat(64) },
+      { namespace: 'shop', kind: 'pod' },
+      { namespace: 'shop', name: '-x' },
+      { namespace: 'shop', name: 'a'.repeat(254) },
+      { namespace: 'shop', name: 'a..b' },
+      { namespace: 'shop', replicas: 1.5 },
+      { namespace: 'shop', replicas: '3' },
+      { namespace: 'shop', extra: 1 },
+    ]) {
+      expect(parse('k8s.workload.scale', args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  it('allows k8s fields only on k8s actions and other fields not on k8s actions', () => {
+    for (const action of [
+      'docker.container.list',
+      'unifi.site.list',
+      'proxmox.node.list',
+    ] as const) {
+      for (const args of [
+        { namespace: 'shop' },
+        { kind: 'deployment' },
+        { name: 'x' },
+        { replicas: 1 },
+      ]) {
+        expect(parse(action, args).success, `${action} ${JSON.stringify(args)}`).toBe(false);
+      }
+    }
+    for (const args of [
+      { id: 'c1' },
+      { all: true },
+      { site: 'default' },
+      { mac: 'aa:bb:cc:dd:ee:01' },
+      { node: 'pve1' },
+      { type: 'qemu' },
+      { vmid: 101 },
+    ]) {
+      expect(parse('k8s.workload.list', args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  it('accepts Kubernetes resource ids and keeps the old ids unchanged', () => {
+    const ok = (resourceId: string) =>
+      invokeParamsSchema.safeParse({
+        invokeId: 'abc',
+        action: 'restart',
+        resourceKind: 'kubernetes.workload',
+        resourceId,
+        input: {},
+      }).success;
+    expect(ok('prod:shop/deployment/web')).toBe(true);
+    expect(ok(`prod:shop/deployment/${'a'.repeat(253)}`)).toBe(true);
+    // Ids without `/` keep their old behaviour, including the limit of 100.
+    for (const id of ['local:abc', 'lab:pve1:qemu:101', 'ep:default:aa:bb:cc:dd:ee:01', 'a..b']) {
+      expect(ok(id), id).toBe(true);
+    }
+    expect(ok('a'.repeat(100))).toBe(true);
+    expect(ok('a'.repeat(101))).toBe(false);
+    for (const id of ['../x', 'a b', 'a\\b', 'a?b', 'a%2Fb', ':x', '-x', '']) {
+      expect(ok(id), id).toBe(false);
+    }
+  });
+
+  it('rejects dangerous slash forms', () => {
+    const ok = (resourceId: string) => resourceIdSchema.safeParse(resourceId).success;
+    for (const id of [
+      'a/../b',
+      'a/..',
+      '..',
+      'a//b',
+      '/a/b',
+      'a/b/',
+      'a/b/c/d',
+      'a/./b',
+      'a/b/c/',
+      `a:b/c/${'d'.repeat(300)}`,
+    ]) {
+      expect(ok(id), id).toBe(false);
+    }
+    expect(ok('a:b/c/d')).toBe(true);
+    expect(ok('a/b')).toBe(true);
   });
 });

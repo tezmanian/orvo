@@ -5,6 +5,15 @@ import { Inject, Injectable, type OnModuleDestroy } from '@nestjs/common';
 import { z } from 'zod';
 import { APP_CONFIG } from '../config/config.module.js';
 import type { AppConfig } from '../config/config.js';
+import {
+  K8S_KINDS,
+  K8S_MAX_NAME_LENGTH,
+  K8S_MAX_REPLICAS,
+  K8S_MIN_REPLICAS,
+  k8sClusterPattern,
+  k8sNamePattern,
+  k8sNamespacePattern,
+} from '../plugins/rpc/protocol.js';
 
 const REQUEST_TIMEOUT_MS = 5000;
 const MAX_RESPONSE_BYTES = 64 * 1024;
@@ -408,6 +417,137 @@ function proxmoxGuestParams(node: string, type: string, vmid: number) {
   return { node: checkedNode(node), type: checkedType(type), vmid: checkedVmid(vmid) };
 }
 
+const k8sClusterListSchema = z
+  .object({ clusters: nullableList(z.object({ name: z.string() }).strict()) })
+  .strict();
+
+const k8sNamespaceListSchema = z
+  .object({
+    namespaces: nullableList(
+      z.object({ name: z.string(), phase: z.string(), createdAt: z.string().optional() }).strict(),
+    ),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+const k8sWorkloadListSchema = z
+  .object({
+    workloads: nullableList(
+      z
+        .object({
+          name: z.string(),
+          namespace: z.string(),
+          kind: z.enum(K8S_KINDS),
+          replicas: z.number(),
+          ready: z.number(),
+          createdAt: z.string().optional(),
+        })
+        .strict(),
+    ),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+const k8sPodListSchema = z
+  .object({
+    pods: nullableList(
+      z
+        .object({
+          name: z.string(),
+          namespace: z.string(),
+          phase: z.string(),
+          node: z.string().optional(),
+          ready: z.number(),
+          containers: z.number(),
+          restarts: z.number(),
+          createdAt: z.string().optional(),
+        })
+        .strict(),
+    ),
+    truncated: z.boolean(),
+  })
+  .strict();
+
+const k8sRestartResultSchema = z
+  .object({
+    kind: z.enum(K8S_KINDS),
+    namespace: z.string(),
+    name: z.string(),
+    restartedAt: z.string(),
+  })
+  .strict();
+
+const k8sScaleResultSchema = z
+  .object({
+    kind: z.enum(K8S_KINDS),
+    namespace: z.string(),
+    name: z.string(),
+    replicas: z.number(),
+  })
+  .strict();
+
+export type KubernetesClusterList = z.infer<typeof k8sClusterListSchema>;
+export type KubernetesNamespaceList = z.infer<typeof k8sNamespaceListSchema>;
+export type KubernetesWorkloadList = z.infer<typeof k8sWorkloadListSchema>;
+export type KubernetesPodList = z.infer<typeof k8sPodListSchema>;
+export type KubernetesRestartResult = z.infer<typeof k8sRestartResultSchema>;
+export type KubernetesScaleResult = z.infer<typeof k8sScaleResultSchema>;
+
+/**
+ * Fixed placeholder target of `k8s.cluster.list` (the executor's
+ * `ClusterListTarget`); never a valid cluster name.
+ */
+export const K8S_CLUSTER_LIST_TARGET = '_clusters';
+
+function checkedCluster(cluster: string): string {
+  if (!k8sClusterPattern.test(cluster)) throw new ExecutorActionError('invalid_params');
+  return cluster;
+}
+
+function checkedNamespace(namespace: string): string {
+  if (namespace.length > 63 || !k8sNamespacePattern.test(namespace)) {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return namespace;
+}
+
+function checkedKind(kind: string): (typeof K8S_KINDS)[number] {
+  const known = K8S_KINDS.find((k) => k === kind);
+  if (!known) throw new ExecutorActionError('invalid_params');
+  return known;
+}
+
+function checkedWorkloadName(name: string): string {
+  if (name.length > K8S_MAX_NAME_LENGTH || !k8sNamePattern.test(name)) {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return name;
+}
+
+function checkedReplicas(replicas: number): number {
+  if (!Number.isInteger(replicas) || replicas < K8S_MIN_REPLICAS || replicas > K8S_MAX_REPLICAS) {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return replicas;
+}
+
+/**
+ * The params of a workload restart or scale. Token request and action both go
+ * through this, so the executor hashes identical params (ADR 0009); `replicas`
+ * is a number. DaemonSets have no scale subresource.
+ */
+function k8sWorkloadParams(namespace: string, kind: string, name: string, replicas?: number) {
+  const checkedKindValue = checkedKind(kind);
+  if (replicas !== undefined && checkedKindValue === 'daemonset') {
+    throw new ExecutorActionError('invalid_params');
+  }
+  return {
+    namespace: checkedNamespace(namespace),
+    kind: checkedKindValue,
+    name: checkedWorkloadName(name),
+    ...(replicas !== undefined ? { replicas: checkedReplicas(replicas) } : {}),
+  };
+}
 /** Time to connect and receive the response headers of a stream; there is no overall timeout (the executor ends streams after 5 minutes). */
 const STREAM_CONNECT_TIMEOUT_MS = 10_000;
 /** Longest NDJSON line the client buffers (the executor splits log lines at 64 KiB). */
@@ -954,6 +1094,141 @@ export class ExecutorClient implements OnModuleDestroy {
       this.powerTimeoutMs,
     );
     return parseResult(proxmoxGuestPowerResultSchema, result);
+  }
+
+  /** `k8s.cluster.list`; names only. The target is the fixed placeholder, not a cluster. */
+  async listKubernetesClusters(actor: ExecutorActor): Promise<KubernetesClusterList> {
+    const result = await this.runAction(actor, 'k8s.cluster.list', K8S_CLUSTER_LIST_TARGET);
+    return parseResult(k8sClusterListSchema, result);
+  }
+
+  /** `k8s.namespace.list`; the target is the cluster name. */
+  async listKubernetesNamespaces(
+    actor: ExecutorActor,
+    cluster: string,
+  ): Promise<KubernetesNamespaceList> {
+    const result = await this.runAction(
+      actor,
+      'k8s.namespace.list',
+      checkedCluster(cluster),
+      undefined,
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(k8sNamespaceListSchema, result);
+  }
+
+  async listKubernetesWorkloads(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+  ): Promise<KubernetesWorkloadList> {
+    const result = await this.runAction(
+      actor,
+      'k8s.workload.list',
+      checkedCluster(cluster),
+      { namespace: checkedNamespace(namespace), kind: checkedKind(kind) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(k8sWorkloadListSchema, result);
+  }
+
+  async listKubernetesPods(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+  ): Promise<KubernetesPodList> {
+    const result = await this.runAction(
+      actor,
+      'k8s.pod.list',
+      checkedCluster(cluster),
+      { namespace: checkedNamespace(namespace) },
+      undefined,
+      DOCKER_MAX_RESPONSE_BYTES,
+    );
+    return parseResult(k8sPodListSchema, result);
+  }
+
+  /**
+   * Requests a one-time confirmation token for `k8s.workload.restart`. The
+   * params are exactly those of the action, so the executor's params digest
+   * matches.
+   */
+  async requestKubernetesRestartConfirmation(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+    name: string,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: 'k8s.workload.restart',
+      target: checkedCluster(cluster),
+      params: k8sWorkloadParams(namespace, kind, name),
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async restartKubernetesWorkload(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+    name: string,
+    confirmationToken: string,
+  ): Promise<KubernetesRestartResult> {
+    if (!confirmationToken) throw new ExecutorActionError('invalid_params');
+    const result = await this.runAction(
+      actor,
+      'k8s.workload.restart',
+      checkedCluster(cluster),
+      k8sWorkloadParams(namespace, kind, name),
+      confirmationToken,
+    );
+    return parseResult(k8sRestartResultSchema, result);
+  }
+
+  /** Token request for `k8s.workload.scale`; the params include `replicas` as a number. */
+  async requestKubernetesScaleConfirmation(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+    name: string,
+    replicas: number,
+  ): Promise<DockerConfirmation> {
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action: 'k8s.workload.scale',
+      target: checkedCluster(cluster),
+      params: k8sWorkloadParams(namespace, kind, name, replicas),
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  async scaleKubernetesWorkload(
+    actor: ExecutorActor,
+    cluster: string,
+    namespace: string,
+    kind: string,
+    name: string,
+    replicas: number,
+    confirmationToken: string,
+  ): Promise<KubernetesScaleResult> {
+    if (!confirmationToken) throw new ExecutorActionError('invalid_params');
+    const result = await this.runAction(
+      actor,
+      'k8s.workload.scale',
+      checkedCluster(cluster),
+      k8sWorkloadParams(namespace, kind, name, replicas),
+      confirmationToken,
+    );
+    return parseResult(k8sScaleResultSchema, result);
   }
 
   /** Lists entry metadata (never secrets). */

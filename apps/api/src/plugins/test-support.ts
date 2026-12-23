@@ -421,6 +421,32 @@ export const proxmoxManifest = (over: Record<string, unknown> = {}): Record<stri
   ...over,
 });
 
+/** Fake plugin that acts on Kubernetes workloads and pods through the executor. */
+export const kubernetesManifest = (
+  over: Record<string, unknown> = {},
+): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-kubernetes',
+  name: 'Fake kubernetes',
+  version: '0.1.0',
+  resources: [
+    { kind: 'kubernetes.workload', label: 'Workload' },
+    { kind: 'kubernetes.pod', label: 'Pod' },
+  ],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['kubernetes.workload', 'kubernetes.pod'] },
+    ...['restart', 'scale'].map((id) => ({
+      id,
+      label: id,
+      targets: ['kubernetes.workload'],
+      destructive: true,
+      confirm: `${id} this workload?`,
+    })),
+  ],
+  ...over,
+});
+
 const proxmoxPowerResult = (action: string) => ({
   vmid: 101,
   node: 'pve1',
@@ -464,6 +490,25 @@ export function mockExecutor() {
     shutdownProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('shutdown')),
     rebootProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('reboot')),
     stopProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('stop')),
+    listKubernetesClusters: vi.fn().mockResolvedValue({ clusters: [{ name: 'prod' }] }),
+    listKubernetesNamespaces: vi.fn().mockResolvedValue({ namespaces: [], truncated: false }),
+    listKubernetesWorkloads: vi.fn().mockResolvedValue({ workloads: [], truncated: false }),
+    listKubernetesPods: vi.fn().mockResolvedValue({ pods: [], truncated: false }),
+    requestKubernetesRestartConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    restartKubernetesWorkload: vi.fn().mockResolvedValue({
+      kind: 'deployment',
+      namespace: 'shop',
+      name: 'web',
+      restartedAt: '2026-01-01T00:00:00Z',
+    }),
+    requestKubernetesScaleConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    scaleKubernetesWorkload: vi
+      .fn()
+      .mockResolvedValue({ kind: 'deployment', namespace: 'shop', name: 'web', replicas: 3 }),
   };
 }
 

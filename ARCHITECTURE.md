@@ -1284,9 +1284,11 @@ action, host, args }` with `action` from the fixed list
   `docker.container.{list,inspect,start,stop,restart}` and
   `unifi.{site.list,device.list,client.list,device.restart}` and
   `proxmox.{cluster.status,node.list,guest.list,guest.status,guest.start,guest.shutdown,guest.reboot,guest.stop}`;
+  `k8s.{cluster.list,namespace.list,workload.list,pod.list,workload.restart,workload.scale}`;
   strict schema.
   `args` is checked per action family: Docker actions take `id`/`all` only,
-  UniFi actions `site`/`mac` only, Proxmox actions `node`/`type`/`vmid` only
+  UniFi actions `site`/`mac` only, Proxmox actions `node`/`type`/`vmid` only,
+  Kubernetes actions `namespace`/`kind`/`name`/`replicas` only
   (the other families' fields are rejected). `node` matches the executor's node
   pattern, `type` is `qemu` or `lxc` (`all` only as filter of
   `proxmox.guest.list`), `vmid` an integer 100..999999999.
@@ -1334,12 +1336,45 @@ action, host, args }` with `action` from the fixed list
   20 s and ends the call after 25 s; the client timeout is 27 s
   (`PROXMOX_POWER_TIMEOUT_MS`); the invoke deadline is 30 s. A timeout is
   `upstream_timeout` and the call is not repeated. Docker and UniFi actions on a
+  A resource of kind `kubernetes.workload` has the id
+  `<cluster>:<namespace>/<kind>/<name>` (`kind` is `deployment`, `statefulset`
+  or `daemonset`); a `kubernetes.pod` has `<cluster>:<namespace>/pod/<name>`.
+  `host` is the executor's cluster name. Both ids are validated with the
+  executor's patterns (DNS-1123 label for the namespace, DNS-1123 subdomain for
+  the name). The generic resource id schema allows `/` only for these ids: at
+  most three segments, none empty, none `.` or containing `..`, and up to 300
+  characters (ids without `/` keep the old limit of 100). A client that puts a
+  resource id into a URL path must encode it with `encodeURIComponent`; Express
+  decodes `%2F` before the id is validated. Allowed actions: `k8s.cluster.list`,
+  `k8s.namespace.list`, `k8s.workload.list`, `k8s.pod.list`,
+  `k8s.workload.restart`, `k8s.workload.scale`. Args: `namespace`, `kind`,
+  `name`, `replicas` (k8s actions only; the other families' fields are
+  rejected, and these fields are rejected on other actions). Scope: `host` must
+  be the cluster of the resource. `k8s.cluster.list` and `k8s.namespace.list`
+  take no args (the executor answers `k8s.cluster.list` with names only, under
+  the fixed target `_clusters`). `k8s.workload.list` needs `namespace` and
+  `kind`, `k8s.pod.list` needs `namespace`; the namespace must be the one of
+  the resource (a missing value is `invalid_args`, never guessed).
+  `restart` and `scale` only on the invoked workload itself (`namespace`,
+  `kind`, `name` equal, otherwise `out_of_scope`; a pod resource has no write
+  access), and only if the invoked action is `destructive` and the user sent
+  `confirm: true`. `scale` needs `replicas` as an integer 0..50 and refuses
+  DaemonSets (`invalid_args`). The core requests the token itself
+  (`requestKubernetesRestartConfirmation`/`requestKubernetesScaleConfirmation`,
+  bound to cluster, namespace, kind, name and, for scale, replicas as a number;
+  one shared function builds the params of token request and action) and passes
+  it only to the executor; it is never part of the plugin reply, an error text,
+  a log line or an audit entry. `k8s.pod.logs` is a stream action (ADR
+  0011/0016) and is not part of the broker allowlist; it must not be tunnelled
+  through `core.executor.invoke`. Pod logs for the plugin need the generic
+  log-stream path (#90/#91); until it exists, this is a follow-up. Other
+  families' actions on a Kubernetes resource and the reverse are `out_of_scope`.
   `proxmox.guest` resource and the reverse are `out_of_scope`.
 - **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
   target = plugin id, details: action id, resource kind/id, result or rejection
   reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`
   for every broker write and every broker refusal (executor action, host,
-  container id or site/mac, for Proxmox cluster, node, type and vmid, reason). The invoke route uses `@SkipAudit` because the
+  container id or site/mac, for Proxmox cluster, node, type and vmid, for Kubernetes cluster, namespace, kind, name and replicas, reason). The invoke route uses `@SkipAudit` because the
   service writes these entries itself. Input values are never audited. A failed audit write is
   logged and does not fail the call (fail open, ADR 0012).
 
