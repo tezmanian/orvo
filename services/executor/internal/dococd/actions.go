@@ -11,7 +11,7 @@ import (
 // Read-only action names (viewer, not destructive). The target of every
 // action is the endpoint name from dococd.json.
 const (
-	ActionHealth         = "dococd.health"
+	ActionHealth         = "dococd.api.health"
 	ActionRunList        = "dococd.run.list"
 	ActionRunGet         = "dococd.run.get"
 	ActionProjectList    = "dococd.project.list"

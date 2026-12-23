@@ -1,5 +1,5 @@
 // Package dococd is the doco-cd integration of the executor. It holds the
-// API client and the read-only actions dococd.health, dococd.run.list,
+// API client and the read-only actions dococd.api.health, dococd.run.list,
 // dococd.run.get, dococd.project.list, dococd.project.get, dococd.job.list and
 // dococd.syncwindow.list.
 //

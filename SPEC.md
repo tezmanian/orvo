@@ -99,7 +99,7 @@ These rules apply to every feature and every plugin:
   Compose) through its REST API with an API key from the vault
   (`dococd.apikey`), over TLS with a CA or a pinned SHA-256 fingerprint (plain
   http only for loopback IPs). Seven read-only actions (`viewer`):
-  `dococd.health`, `dococd.run.list`, `dococd.run.get`, `dococd.project.list`,
+  `dococd.api.health`, `dococd.run.list`, `dococd.run.get`, `dococd.project.list`,
   `dococd.project.get`, `dococd.job.list` and `dococd.syncwindow.list`. Docker
   contexts must be on a per-endpoint allowlist. No deletes, no storage
   compaction (ARCHITECTURE.md, "doco-cd integration").

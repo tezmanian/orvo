@@ -32,7 +32,7 @@ const (
 
 // --- Output DTOs (stable, returned to callers) ---
 
-// Health is the result of dococd.health.
+// Health is the result of dococd.api.health.
 type Health struct {
 	Status  string `json:"status"`
 	Version string `json:"version,omitempty"`

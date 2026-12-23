@@ -39,7 +39,7 @@ func run(d *action.Dispatcher, role, act, target, params string) (any, error) {
 func TestRegisteredActions(t *testing.T) {
 	_, reg, _ := setup(t)
 	want := []string{
-		"dococd.health", "dococd.job.list", "dococd.project.get", "dococd.project.list",
+		"dococd.api.health", "dococd.job.list", "dococd.project.get", "dococd.project.list",
 		"dococd.run.get", "dococd.run.list", "dococd.syncwindow.list",
 	}
 	got := reg.Names()

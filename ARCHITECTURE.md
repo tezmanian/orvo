@@ -961,7 +961,7 @@ offers read actions only; write actions, broker and plugin follow separately.
   `upstream_error`. The upstream body is never passed on. A doco-cd API key
   needs the role `read` (or higher) for these actions.
 - **Actions** (all `viewer`, not destructive, target = endpoint name):
-  `dococd.health`; `dococd.run.list` (`limit` 1..100, default 20, `status` in
+  `dococd.api.health`; `dococd.run.list` (`limit` 1..100, default 20, `status` in
   pending/running/success/failed/cancelled, `trigger` in
   webhook/poll/manual/schedule, `project`, `context`); `dococd.run.get` (`id`);
   `dococd.project.list` (`context`); `dococd.project.get` (`name`, `context`);
