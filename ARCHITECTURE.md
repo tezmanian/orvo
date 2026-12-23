@@ -1355,10 +1355,12 @@ action, host, args }` with `action` from the fixed list
   `unifi.{site.list,device.list,client.list,device.restart}` and
   `proxmox.{cluster.status,node.list,guest.list,guest.status,guest.start,guest.shutdown,guest.reboot,guest.stop}`;
   `k8s.{cluster.list,namespace.list,workload.list,pod.list,workload.restart,workload.scale}`;
+  `wireguard.{interface.list,peer.list,peer.add,peer.remove}`;
   strict schema.
   `args` is checked per action family: Docker actions take `id`/`all` only,
   UniFi actions `site`/`mac` only, Proxmox actions `node`/`type`/`vmid` only,
-  Kubernetes actions `namespace`/`kind`/`name`/`replicas` only
+  Kubernetes actions `namespace`/`kind`/`name`/`replicas` only, WireGuard actions
+  `interface`/`allowedIps`/`endpoint`/`publicKey` only
   (the other families' fields are rejected). `node` matches the executor's node
   pattern, `type` is `qemu` or `lxc` (`all` only as filter of
   `proxmox.guest.list`), `vmid` an integer 100..999999999.
@@ -1440,6 +1442,43 @@ action, host, args }` with `action` from the fixed list
   log-stream path (#90/#91); until it exists, this is a follow-up. Other
   families' actions on a Kubernetes resource and the reverse are `out_of_scope`.
   `proxmox.guest` resource and the reverse are `out_of_scope`.
+  WireGuard: `wireguard.{interface.list,peer.list,peer.add,peer.remove}` (nothing
+  else with the prefix `wireguard.`). `host` is the id of the host agent (the
+  executor's target). Args: `interface`, `allowedIps`, `endpoint`, `publicKey`
+  (wireguard actions only, and these fields are rejected on other families).
+  `interface` matches `^[A-Za-z0-9_.][A-Za-z0-9_.-]{0,14}$` and is not `.`, `..`,
+  `all` or `interfaces`; this is deliberately narrower than the agent's pattern
+  (`=` and `+` cannot appear in resource ids). `publicKey` is standard base64 of
+  32 bytes. `allowedIps` is a comma separated list of 1..8 canonical CIDRs
+  (host bits zero, no default route, no duplicates, like the executor);
+  `endpoint` is `host:port` (IPv6 in brackets, port 1..65535). The broker checks
+  the value ranges of `allowedIps` and `endpoint` (audited `invalid_args`).
+  Two resource kinds: `wireguard.interface` has the id `<host>:<iface>`,
+  `wireguard.peer` has `<host>:<iface>:<key>`. Because `/` is a segment separator
+  of resource ids, the key in the id is base64url without padding (43
+  characters, `-`/`_`); the broker converts it exactly to standard base64 for
+  comparisons and rejects anything that is not 32 bytes after decoding. Existing
+  id rules are unchanged (ids of the form `<32 hex>:<iface>:<key>` fit into the
+  100 character limit). Scope: `host` must be the host of the resource. Reads
+  are limited to the resource's interface: `peer.list` needs `interface`, and
+  `interface.list` without `interface` is sent to the executor with the
+  resource's interface (the request is narrowed, the answer is not filtered
+  afterwards). `peer.add` cannot be scoped to a peer that does not exist yet, so
+  it is allowed on a `wireguard.interface` resource only, with `interface` equal
+  to the resource's and `allowedIps` required (`endpoint` optional).
+  `peer.remove` only on a `wireguard.peer` resource itself (`interface` and
+  `publicKey` equal), and only if the invoked action is `destructive` and the
+  user sent `confirm: true`. The core requests the token itself
+  (`requestWireGuardPeerRemoveConfirmation`, one shared function builds the
+  params of token request and action) and passes it only to the executor. `peer.add`
+  and `peer.remove` are audited (`interface`, `publicKey`, `allowedIps`,
+  resource kind/id); the result of `peer.add` (private key, `.conf`) is returned
+  to the caller unchanged and exactly once: it is not part of any audit entry,
+  log line, error text, cache or database row of the API. The client keeps the
+  result out of `toString`/`util.inspect`, and audit redaction also masks
+  `privateKey`, `presharedKey` and config-like keys as defence in depth
+  (key names only). Other families' actions on a WireGuard resource and the
+  reverse are `out_of_scope`.
 - **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
   target = plugin id, details: action id, resource kind/id, result or rejection
   reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`

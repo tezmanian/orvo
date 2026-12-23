@@ -30,6 +30,9 @@ const SECRET_FRAGMENTS = [
   'cookie',
   'apikey',
   'privatekey',
+  'presharedkey',
+  'wgconfig',
+  'clientconfig',
   'secretkey',
   'accesskey',
   'credential',
@@ -39,7 +42,7 @@ const SECRET_FRAGMENTS = [
 ];
 
 /** Short names that would cause false positives as fragments (`statusCode`). */
-const SECRET_EXACT = new Set(['code', 'otp', 'pin', 'pwd', 'key', 'auth', 'signature']);
+const SECRET_EXACT = new Set(['code', 'otp', 'pin', 'pwd', 'key', 'auth', 'signature', 'psk']);
 
 /** Lower case, separators removed: `api_key`, `API-Key` and `apiKey` are equal. */
 function normalise(key: string): string {

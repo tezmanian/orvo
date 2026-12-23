@@ -10,7 +10,9 @@ import {
   invokeResultSchema,
   isCoreMethod,
   isPluginMethod,
+  isWireGuardEndpoint,
   parseMessage,
+  parseWireGuardAllowedIps,
   resourceIdSchema,
 } from './protocol.js';
 
@@ -348,5 +350,117 @@ describe('Kubernetes actions and resource ids', () => {
     }
     expect(ok('a:b/c/d')).toBe(true);
     expect(ok('a/b')).toBe(true);
+  });
+});
+
+describe('WireGuard actions and resource ids', () => {
+  const KEY = Buffer.alloc(32, 3).toString('base64');
+  const base = { invokeId: 'i1', host: 'a'.repeat(32) };
+  const parse = (action: string, args: object) =>
+    executorInvokeParamsSchema.safeParse({ ...base, action, args });
+
+  it('accepts the four actions with their args and no other wireguard action', () => {
+    expect(parse('wireguard.interface.list', {}).success).toBe(true);
+    expect(parse('wireguard.interface.list', { interface: 'wg0' }).success).toBe(true);
+    expect(parse('wireguard.peer.list', { interface: 'wg-0.x_1' }).success).toBe(true);
+    expect(
+      parse('wireguard.peer.add', {
+        interface: 'wg0',
+        allowedIps: '10.8.0.2/32,fd00::/64',
+        endpoint: '[2001:db8::1]:51820',
+      }).success,
+    ).toBe(true);
+    expect(parse('wireguard.peer.remove', { interface: 'wg0', publicKey: KEY }).success).toBe(true);
+    expect(parse('wireguard.peer.update', {}).success).toBe(false);
+    expect(parse('wireguard.config.get', {}).success).toBe(false);
+  });
+
+  it('rejects malformed args', () => {
+    for (const args of [
+      { interface: 'a/b' },
+      { interface: '..' },
+      { interface: '.' },
+      { interface: 'all' },
+      { interface: 'a'.repeat(16) },
+      { interface: 'wg=0' },
+      { interface: '-wg' },
+      { publicKey: KEY.slice(0, 43) },
+      { publicKey: `${KEY.slice(0, 42)}!=` },
+      { publicKey: `${'A'.repeat(42)}B=` },
+      { id: 'c1' },
+      { site: 'default' },
+      { node: 'pve1' },
+      { namespace: 'shop' },
+    ]) {
+      expect(parse('wireguard.peer.remove', args).success, JSON.stringify(args)).toBe(false);
+    }
+  });
+
+  it('allows wireguard fields only on wireguard actions', () => {
+    for (const action of ['docker.container.list', 'unifi.site.list', 'k8s.namespace.list']) {
+      expect(parse(action, { interface: 'wg0' }).success, action).toBe(false);
+      expect(parse(action, { publicKey: KEY }).success, action).toBe(false);
+    }
+  });
+
+  it('parseWireGuardAllowedIps mirrors the executor', () => {
+    expect(parseWireGuardAllowedIps('10.8.0.0/24,fd00::/64')).toEqual(['10.8.0.0/24', 'fd00::/64']);
+    expect(parseWireGuardAllowedIps('10.8.0.2/32')).toEqual(['10.8.0.2/32']);
+    for (const bad of [
+      '0.0.0.0/0',
+      '::/0',
+      '10.8.0.2/24',
+      '10.8.0.2',
+      '10.8.0.2/33',
+      '010.8.0.2/32',
+      'FD00::/64',
+      'fd00:0:0::/64',
+      '::ffff:1.2.3.4/128',
+      '10.8.0.2/32,10.8.0.2/32',
+      '10.8.0.2/032',
+      Array.from({ length: 9 }, (_, i) => `10.8.0.${i}/32`).join(','),
+      '',
+    ]) {
+      expect(parseWireGuardAllowedIps(bad), bad).toBeUndefined();
+    }
+    expect(
+      parseWireGuardAllowedIps(Array.from({ length: 8 }, (_, i) => `10.8.0.${i}/32`).join(',')),
+    ).toHaveLength(8);
+  });
+
+  it('isWireGuardEndpoint accepts host:port with a valid port only', () => {
+    for (const ok of ['vpn.example.com:51820', '1.2.3.4:1', '[2001:db8::1]:65535']) {
+      expect(isWireGuardEndpoint(ok), ok).toBe(true);
+    }
+    for (const bad of [
+      'vpn:0',
+      'vpn:65536',
+      'vpn:051',
+      'vpn',
+      '2001:db8::1:51820',
+      'a..b:1',
+      ':1',
+      '[::1]',
+    ]) {
+      expect(isWireGuardEndpoint(bad), bad).toBe(false);
+    }
+  });
+
+  it('resource ids with a base64url key pass; existing ids are unchanged', () => {
+    const key = KEY.slice(0, 43).replace(/\+/g, '-').replace(/\//g, '_');
+    const agent = 'a'.repeat(32);
+    expect(resourceIdSchema.safeParse(`${agent}:wg0:${key}`).success).toBe(true);
+    expect(resourceIdSchema.safeParse(`${agent}:wg0`).success).toBe(true);
+    for (const id of [
+      'home:c1',
+      'home:default:aa:bb:cc:dd:ee:01',
+      'lab:pve1:qemu:101',
+      'prod:shop/deployment/web',
+    ]) {
+      expect(resourceIdSchema.safeParse(id).success, id).toBe(true);
+    }
+    for (const id of ['prod:shop/../web', 'prod:shop//web', 'a/b/c/d', `${agent}:wg0:${KEY}`]) {
+      expect(resourceIdSchema.safeParse(id).success, id).toBe(false);
+    }
   });
 });

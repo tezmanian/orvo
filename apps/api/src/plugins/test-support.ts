@@ -447,6 +447,37 @@ export const kubernetesManifest = (
   ...over,
 });
 
+/** Fake plugin that manages WireGuard peers through the executor. */
+export const wireguardManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-wireguard',
+  name: 'Fake wireguard',
+  version: '0.1.0',
+  resources: [
+    { kind: 'wireguard.interface', label: 'Interface' },
+    { kind: 'wireguard.peer', label: 'Peer' },
+  ],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['wireguard.interface', 'wireguard.peer'] },
+    { id: 'add', label: 'Add peer', targets: ['wireguard.interface'] },
+    {
+      id: 'remove',
+      label: 'Remove peer',
+      targets: ['wireguard.peer'],
+      destructive: true,
+      confirm: 'Remove this peer?',
+    },
+  ],
+  ...over,
+});
+
+/** Sentinels of the fake `wireguard.peer.add` result; tests look for them in logs and audit. */
+export const FAKE_WG_PRIVATE_KEY = 'SENTINELPRIVATEKEYSENTINELPRIVATEKEYSENT=';
+export const FAKE_WG_CONFIG = `[Interface]\nPrivateKey = ${FAKE_WG_PRIVATE_KEY}\nAddress = 10.8.0.2/32\n`;
+/** Public key of the fake add result (32 bytes of 0x01). */
+export const FAKE_WG_PUBLIC_KEY = Buffer.alloc(32, 1).toString('base64');
+
 const proxmoxPowerResult = (action: string) => ({
   vmid: 101,
   node: 'pve1',
@@ -509,6 +540,19 @@ export function mockExecutor() {
     scaleKubernetesWorkload: vi
       .fn()
       .mockResolvedValue({ kind: 'deployment', namespace: 'shop', name: 'web', replicas: 3 }),
+    listWireGuardInterfaces: vi.fn().mockResolvedValue({ interfaces: [] }),
+    listWireGuardPeers: vi.fn().mockResolvedValue({ interface: 'wg0', peers: [] }),
+    addWireGuardPeer: vi.fn().mockResolvedValue({
+      interface: 'wg0',
+      publicKey: FAKE_WG_PUBLIC_KEY,
+      allowedIps: ['10.8.0.2/32'],
+      privateKey: FAKE_WG_PRIVATE_KEY,
+      config: FAKE_WG_CONFIG,
+    }),
+    requestWireGuardPeerRemoveConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    removeWireGuardPeer: vi.fn().mockResolvedValue({ removed: true }),
   };
 }
 

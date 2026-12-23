@@ -14,7 +14,12 @@ import {
   ERROR_CODES,
   type ExecutorInvokeParams,
   executorInvokeParamsSchema,
+  hostPattern,
   isPluginMethod,
+  isWireGuardEndpoint,
+  isWireGuardInterface,
+  isWireGuardKey,
+  parseWireGuardAllowedIps,
   macPattern,
   K8S_KINDS,
   K8S_MAX_NAME_LENGTH,
@@ -160,6 +165,55 @@ export function parseKubernetesPodResource(
   return { cluster: parsed.cluster, namespace: parsed.namespace, name: parsed.name };
 }
 
+/** Resource kinds of WireGuard: an interface (ids `<host>:<iface>`) and one of its peers. */
+export const WIREGUARD_INTERFACE_KIND = 'wireguard.interface';
+export const WIREGUARD_PEER_KIND = 'wireguard.peer';
+
+/**
+ * `<host>:<iface>`. Host is an agent id and has no colon, so the split is
+ * unambiguous. The interface must match the API's (narrower than the agent's) pattern.
+ */
+export function parseWireGuardInterfaceResource(
+  id: string,
+): { host: string; interface: string } | undefined {
+  const parts = id.split(':');
+  if (parts.length !== 2) return undefined;
+  const [host, iface] = parts as [string, string];
+  if (!hostPattern.test(host) || !isWireGuardInterface(iface)) return undefined;
+  return { host, interface: iface };
+}
+
+const base64UrlKeyPattern = /^[A-Za-z0-9_-]{43}$/;
+
+/** Public key (standard base64, 44 characters) -> 43 characters base64url without padding. */
+export function wireGuardKeyToResourceKey(key: string): string | undefined {
+  if (!isWireGuardKey(key)) return undefined;
+  return key.slice(0, 43).replace(/\+/g, '-').replace(/\//g, '_');
+}
+
+/** Inverse of {@link wireGuardKeyToResourceKey}; only keys of exactly 32 bytes are accepted. */
+export function wireGuardKeyFromResourceKey(resourceKey: string): string | undefined {
+  if (!base64UrlKeyPattern.test(resourceKey)) return undefined;
+  const key = `${resourceKey.replace(/-/g, '+').replace(/_/g, '/')}=`;
+  return isWireGuardKey(key) ? key : undefined;
+}
+
+/**
+ * `<host>:<iface>:<key>` where the key is base64url without padding (the
+ * standard alphabet has `/`, which ids use as a segment separator). The
+ * returned `publicKey` is standard base64, as the executor expects it.
+ */
+export function parseWireGuardPeerResource(
+  id: string,
+): { host: string; interface: string; publicKey: string } | undefined {
+  const at = id.lastIndexOf(':');
+  if (at <= 0) return undefined;
+  const base = parseWireGuardInterfaceResource(id.slice(0, at));
+  const publicKey = wireGuardKeyFromResourceKey(id.slice(at + 1));
+  if (!base || !publicKey) return undefined;
+  return { ...base, publicKey };
+}
+
 const WRITE_ACTIONS = new Set([
   'docker.container.start',
   'docker.container.stop',
@@ -171,6 +225,8 @@ const WRITE_ACTIONS = new Set([
   'proxmox.guest.stop',
   'k8s.workload.restart',
   'k8s.workload.scale',
+  'wireguard.peer.add',
+  'wireguard.peer.remove',
 ]);
 
 function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
@@ -191,6 +247,11 @@ function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
  * - stop/restart (Proxmox: shutdown/reboot/stop; Kubernetes: restart/scale) only if the invoked action is `destructive` and the user sent
  *   `confirm: true`; the core fetches the confirmation token itself and it
  *   never reaches the plugin;
+ * - WireGuard: reads only the resource's agent and interface; `peer.add` on a
+ *   `wireguard.interface` resource, `peer.remove` only on the `wireguard.peer`
+ *   itself (resource id `<agent>:<iface>:<base64url key>`) and only confirmed; the
+ *   add result (private key, config) goes to the caller unchanged and is never
+ *   audited, logged or kept;
  * - at most {@link MAX_EXECUTOR_CALLS_PER_INVOKE} calls, none after the deadline.
  *
  * The actor is always the user of the invoke. Denials and every write are
@@ -277,6 +338,12 @@ export class ExecutorBroker {
     } catch {
       return 'permission_not_approved';
     }
+    if (
+      context.resourceKind === WIREGUARD_INTERFACE_KIND ||
+      context.resourceKind === WIREGUARD_PEER_KIND
+    ) {
+      return this.wireguardRefusal(context, call);
+    }
     if (context.resourceKind === UNIFI_DEVICE_KIND) return this.unifiRefusal(context, call);
     if (context.resourceKind === PROXMOX_GUEST_KIND) return this.proxmoxRefusal(context, call);
     if (
@@ -319,6 +386,61 @@ export class ExecutorBroker {
       case 'unifi.device.restart':
         if (site === undefined || mac === undefined) return 'invalid_args';
         if (site !== resource.site || mac !== resource.mac) return 'out_of_scope';
+        return context.destructive && context.confirmed ? undefined : 'confirmation_missing';
+      default:
+        return 'out_of_scope';
+    }
+  }
+
+  /** The parsed WireGuard resource of the invoke; the peer key is only set for `wireguard.peer`. */
+  private wireguardResource(
+    context: InvokeContext,
+  ): { host: string; interface: string; publicKey?: string } | undefined {
+    return context.resourceKind === WIREGUARD_PEER_KIND
+      ? parseWireGuardPeerResource(context.resourceId)
+      : parseWireGuardInterfaceResource(context.resourceId);
+  }
+
+  /**
+   * Scope of a `wireguard.interface` or `wireguard.peer` resource: its agent
+   * and its interface. `peer.add` targets the interface (the new peer does not
+   * exist yet), `peer.remove` only the invoked peer itself.
+   */
+  private wireguardRefusal(context: InvokeContext, call: ExecutorInvokeParams): string | undefined {
+    const resource = this.wireguardResource(context);
+    if (!resource) return 'resource_without_host';
+    if (!call.action.startsWith('wireguard.')) return 'out_of_scope';
+    if (call.host !== resource.host) return 'out_of_scope';
+    const { interface: iface, allowedIps, endpoint, publicKey } = call.args;
+    switch (call.action) {
+      case 'wireguard.interface.list':
+        // A missing interface is not "all": execute() sends the resource's interface.
+        if (allowedIps !== undefined || endpoint !== undefined || publicKey !== undefined) {
+          return 'invalid_args';
+        }
+        return iface === undefined || iface === resource.interface ? undefined : 'out_of_scope';
+      case 'wireguard.peer.list':
+        if (iface === undefined) return 'invalid_args';
+        if (allowedIps !== undefined || endpoint !== undefined || publicKey !== undefined) {
+          return 'invalid_args';
+        }
+        return iface === resource.interface ? undefined : 'out_of_scope';
+      case 'wireguard.peer.add':
+        if (iface === undefined || allowedIps === undefined || publicKey !== undefined) {
+          return 'invalid_args';
+        }
+        if (context.resourceKind !== WIREGUARD_INTERFACE_KIND) return 'out_of_scope';
+        if (iface !== resource.interface) return 'out_of_scope';
+        if (!parseWireGuardAllowedIps(allowedIps)) return 'invalid_args';
+        if (endpoint !== undefined && !isWireGuardEndpoint(endpoint)) return 'invalid_args';
+        return undefined;
+      case 'wireguard.peer.remove':
+        if (iface === undefined || publicKey === undefined) return 'invalid_args';
+        if (allowedIps !== undefined || endpoint !== undefined) return 'invalid_args';
+        if (context.resourceKind !== WIREGUARD_PEER_KIND) return 'out_of_scope';
+        if (iface !== resource.interface || publicKey !== resource.publicKey) {
+          return 'out_of_scope';
+        }
         return context.destructive && context.confirmed ? undefined : 'confirmation_missing';
       default:
         return 'out_of_scope';
@@ -531,6 +653,34 @@ export class ExecutorBroker {
           token,
         );
       }
+      case 'wireguard.interface.list':
+        // Always sent with an interface, so the executor never answers for all of them.
+        return await this.executor.listWireGuardInterfaces(
+          actor,
+          call.host,
+          call.args.interface ?? this.wireguardResource(context)?.interface,
+        );
+      case 'wireguard.peer.list':
+        return await this.executor.listWireGuardPeers(actor, call.host, call.args.interface ?? '');
+      case 'wireguard.peer.add':
+        // The result (private key, config) goes to the caller unchanged and nowhere else.
+        return await this.executor.addWireGuardPeer(actor, call.host, {
+          interface: call.args.interface ?? '',
+          allowedIps: call.args.allowedIps ?? '',
+          ...(call.args.endpoint !== undefined ? { endpoint: call.args.endpoint } : {}),
+        });
+      case 'wireguard.peer.remove': {
+        // The token goes straight to the executor, never to the plugin.
+        const iface = call.args.interface ?? '';
+        const key = call.args.publicKey ?? '';
+        const { token } = await this.executor.requestWireGuardPeerRemoveConfirmation(
+          actor,
+          call.host,
+          iface,
+          key,
+        );
+        return await this.executor.removeWireGuardPeer(actor, call.host, iface, key, token);
+      }
       case 'proxmox.guest.shutdown':
       case 'proxmox.guest.reboot':
       case 'proxmox.guest.stop': {
@@ -614,6 +764,13 @@ export class ExecutorBroker {
                 ...(call.args.kind !== undefined ? { kind: call.args.kind } : {}),
                 ...(call.args.name !== undefined ? { name: call.args.name } : {}),
                 ...(call.args.replicas !== undefined ? { replicas: call.args.replicas } : {}),
+              }
+            : {}),
+          ...(call.action.startsWith('wireguard.')
+            ? {
+                ...(call.args.interface !== undefined ? { interface: call.args.interface } : {}),
+                ...(call.args.publicKey !== undefined ? { publicKey: call.args.publicKey } : {}),
+                ...(call.args.allowedIps !== undefined ? { allowedIps: call.args.allowedIps } : {}),
               }
             : {}),
           ...(context
