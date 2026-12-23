@@ -100,6 +100,9 @@ describe('credential input schemas', () => {
     expect(createCredentialInputSchema.safeParse({ ...valid, type: 'ssh.key' }).success).toBe(
       false,
     );
+    expect(createCredentialInputSchema.safeParse({ ...valid, type: 'dococd.apikey' }).success).toBe(
+      true,
+    );
     expect(createCredentialInputSchema.safeParse({ ...valid, name: '-bad' }).success).toBe(false);
     expect(createCredentialInputSchema.safeParse({ ...valid, secret: '' }).success).toBe(false);
   });
