@@ -1308,6 +1308,10 @@ browser ─▶ 127.0.0.1:3000 ─▶ web ──app-net (internal)──▶ api �
   the compose file and Dockerfiles statically: digest pins, non-root, socket
   only in the executor, loopback port binding, hardening options, no database
   service, no secrets.
+- **Scripts.** `scripts/install.sh` and `scripts/update.sh` wrap the manual
+  steps (prerequisite checks, `.env` creation, pin check, backup, health wait,
+  printed rollback steps); `scripts/test-deploy-scripts.sh` tests them with fake
+  `docker`/`git`.
 - **Backup.** SQLite file (consistent copy) plus `executor-data`; the
   credential key is kept separately (see `deploy/README.md`).
 
