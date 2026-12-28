@@ -1,0 +1,5 @@
+# Pinned public key(s) for agent release signatures (see docs/host-agent.md).
+# Format: principal namespaces="..." [valid-after=...] [valid-before=...] key-type base64-key
+# The same lines are embedded in scripts/install-agent.sh (checked by tests).
+# PLACEHOLDER: the owner replaces it with the public key of the release key.
+orvo-release namespaces="orvo-agent-release" ssh-ed25519 REPLACE_WITH_RELEASE_PUBLIC_KEY

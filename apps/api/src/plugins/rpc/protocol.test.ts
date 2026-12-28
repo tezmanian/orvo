@@ -1,6 +1,12 @@
+import { readFileSync, readdirSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   CORE_METHODS,
+  EXECUTOR_ACTIONS,
+  MAX_RESOURCE_LIST_BYTES,
+  READ_ONLY_EXECUTOR_ACTIONS,
+  listParamsSchema,
+  listResultSchema,
   MAX_INVOKE_RESULT_BYTES,
   PLUGIN_METHODS,
   PROTOCOL_VERSION,
@@ -50,6 +56,7 @@ describe('method whitelist', () => {
       'core.health',
       'core.shutdown',
       'plugin.invoke',
+      'plugin.resources.list',
     ]);
     expect([...PLUGIN_METHODS]).toEqual(['core.executor.invoke']);
     for (const method of CORE_METHODS) expect(method).not.toMatch(/exec|http|shell|command|fetch/);
@@ -78,7 +85,7 @@ describe('invoke schemas', () => {
   };
 
   it('uses a new protocol version and knows the one plugin method', () => {
-    expect(PROTOCOL_VERSION).toBe(2);
+    expect(PROTOCOL_VERSION).toBe(3);
     expect(isPluginMethod('core.executor.invoke')).toBe(true);
     for (const m of ['core.health', 'exec', 'docker.container.stop', '']) {
       expect(isPluginMethod(m)).toBe(false);
@@ -461,6 +468,83 @@ describe('WireGuard actions and resource ids', () => {
     }
     for (const id of ['prod:shop/../web', 'prod:shop//web', 'a/b/c/d', `${agent}:wg0:${KEY}`]) {
       expect(resourceIdSchema.safeParse(id).success, id).toBe(false);
+    }
+  });
+});
+
+describe('plugin.resources.list schemas', () => {
+  const params = { invokeId: 'abc-1', kind: 'docker.container', filter: { host: 'h1', all: true } };
+
+  it('accepts a closed filter and rejects unknown keys or bad values', () => {
+    expect(listParamsSchema.safeParse(params).success).toBe(true);
+    expect(listParamsSchema.safeParse({ ...params, filter: undefined }).success).toBe(true);
+    expect(listParamsSchema.safeParse({ ...params, filter: { cmd: 'x' } }).success).toBe(false);
+    expect(listParamsSchema.safeParse({ ...params, filter: { host: '../x' } }).success).toBe(false);
+    expect(listParamsSchema.safeParse({ ...params, extra: 1 }).success).toBe(false);
+    expect(listParamsSchema.safeParse({ ...params, kind: 'Bad Kind' }).success).toBe(false);
+  });
+
+  it('accepts scalar fields only and limits the size', () => {
+    expect(
+      listResultSchema.safeParse({ items: [{ id: 'a', name: 'x', n: 1, b: true, z: null }] })
+        .success,
+    ).toBe(true);
+    expect(listResultSchema.safeParse({ items: [{ id: 'a', name: { x: 1 } }] }).success).toBe(
+      false,
+    );
+    expect(listResultSchema.safeParse({ items: [{ id: 'a', name: ['x'] }] }).success).toBe(false);
+    expect(listResultSchema.safeParse({ items: [{ name: 'x' }] }).success).toBe(false);
+    const big = Array.from({ length: 80 }, (_, i) => ({ id: `a${i}`, name: 'x'.repeat(500) }));
+    expect(JSON.stringify({ items: big }).length).toBeGreaterThan(MAX_RESOURCE_LIST_BYTES);
+    expect(listResultSchema.safeParse({ items: big }).success).toBe(false);
+  });
+});
+
+describe('read-only executor actions', () => {
+  it('is exactly this list of reads', () => {
+    expect([...READ_ONLY_EXECUTOR_ACTIONS].sort()).toEqual(
+      [
+        'docker.container.list',
+        'k8s.cluster.list',
+        'k8s.namespace.list',
+        'k8s.pod.list',
+        'k8s.workload.list',
+        'proxmox.cluster.status',
+        'proxmox.guest.list',
+        'proxmox.node.list',
+        'unifi.client.list',
+        'unifi.device.list',
+        'unifi.site.list',
+        'wireguard.interface.list',
+        'wireguard.peer.list',
+      ].sort(),
+    );
+    for (const action of READ_ONLY_EXECUTOR_ACTIONS) {
+      expect(EXECUTOR_ACTIONS).toContain(action);
+    }
+  });
+});
+
+describe('plugin packages', () => {
+  it('speak the same protocol version as the core', () => {
+    const root = new URL('../../../../../plugins/', import.meta.url);
+    const packages = readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory());
+    expect(packages.length).toBeGreaterThanOrEqual(3);
+    for (const dir of packages) {
+      const found = ['src/protocol.ts', 'src/rpc.ts']
+        .map((f) => {
+          try {
+            return readFileSync(new URL(`${dir.name}/${f}`, root), 'utf8');
+          } catch {
+            return '';
+          }
+        })
+        .map((text) => /export const PROTOCOL_VERSION = (\d+);/.exec(text)?.[1])
+        .find((v) => v !== undefined);
+      expect({ plugin: dir.name, version: found }).toEqual({
+        plugin: dir.name,
+        version: String(PROTOCOL_VERSION),
+      });
     }
   });
 });

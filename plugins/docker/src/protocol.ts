@@ -5,7 +5,7 @@ import { z } from 'zod';
  * A plugin must not import from apps/api, so the constants are copied here;
  * protocol.test.ts compares them with the core to catch drift.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 export const MAX_MESSAGE_BYTES = 64 * 1024;
 
 export const ERROR_CODES = {
@@ -81,3 +81,22 @@ export const invokeParamsSchema = z
   })
   .strict();
 export type InvokeParams = z.infer<typeof invokeParamsSchema>;
+
+/** `plugin.resources.list` params (protocol 3); `filter` is a closed set of keys. */
+export const listParamsSchema = z
+  .object({
+    invokeId: invokeIdSchema,
+    kind: z.string().min(1).max(64).regex(identifierPattern),
+    filter: z
+      .object({
+        host: z
+          .string()
+          .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/)
+          .optional(),
+        all: z.boolean().optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type ListParams = z.infer<typeof listParamsSchema>;

@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuditHarness, type TestUser } from '../audit/test-support.js';
 import { ExecutorActionError, ExecutorClient, type LogFrame } from '../executor/executor.client.js';
 import { HEARTBEAT_INTERVAL_MS, MAX_STREAM_MS } from './docker-logs.controller.js';
-import { MAX_LOG_STREAMS_GLOBAL, MAX_LOG_STREAMS_PER_SESSION } from './docker-logs.limiter.js';
+import {
+  MAX_LOG_STREAMS_GLOBAL,
+  MAX_LOG_STREAMS_PER_SESSION,
+} from '../streams/log-stream-limiter.js';
 import { DockerModule } from './docker.module.js';
 
 const SENTINEL = 'SENTINEL-logline-secret-91c2';

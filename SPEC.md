@@ -140,6 +140,9 @@ These rules apply to every feature and every plugin:
   secrets (key-based redaction), are readable by admins only (`GET /api/audit`)
   and are kept for `ORVO_AUDIT_RETENTION_DAYS` days (default 365), then
   deleted by a daily cleanup.
+- **Signed agent releases.** The host agent installer verifies an SSH signature
+  of `SHA256SUMS` (pinned public key, fail closed) before the checksum and
+  before any change to the system (docs/host-agent.md).
 - **Least privilege** for all upstream credentials (scoped Proxmox API tokens,
   Kubernetes RBAC roles, read-only UniFi users where possible).
 - **Deployment baseline.** The supported install is `deploy/compose.yml`
@@ -181,6 +184,16 @@ These rules apply to every feature and every plugin:
   `plugin.action_invoke` with field names only. Plugins reach the executor only
   through fixed, scoped actions on behalf of the invoking user (ARCHITECTURE.md);
   there is no endpoint for arbitrary commands or HTTP requests.
+- **Generic resource lists and logs.** `GET /api/resources/:kind` (viewer;
+  optional filter `?host=&all=`) returns `{ items }` from the running, enabled
+  plugin that declares the kind and holds `resources.read`; without such a
+  plugin the list is empty. Items contain `id` and the columns of the plugin's
+  table view only. `GET /api/resources/:kind/:id/logs` (viewer, SSE with the
+  events of the Docker log route) exists for kinds the core knows a stream
+  action for (`docker.container`) and only while a running, enabled plugin
+  provides `container.logs` for them (otherwise 404). Both Docker log routes
+  share one stream limiter (4 per session, 32 global). `/api/docker/*` stays
+  until the Docker module is removed.
 
   ```
   (new, valid) -> pending-approval --approve--> approved --enable--> enabled

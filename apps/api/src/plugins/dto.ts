@@ -3,7 +3,7 @@ import { type InputSchema, PERMISSIONS } from '@orvo/plugin-sdk';
 import { z } from 'zod';
 import { type PluginRecord } from '../db/repositories/types.js';
 import { type PluginRuntimeStatus } from './plugin-supervisor.service.js';
-import { resourceIdSchema } from './rpc/protocol.js';
+import { type ResourceFilter, resourceFilterSchema, resourceIdSchema } from './rpc/protocol.js';
 
 /** Plugin ids are directory names below the plugin base directory. */
 export const pluginIdSchema = z.string().regex(/^[a-z0-9][a-z0-9._-]{0,63}$/i, 'invalid id');
@@ -122,3 +122,23 @@ export interface ActionView {
   confirm: string | null;
   input: InputSchema | null;
 }
+
+/**
+ * `GET /api/resources/:kind` query: the same closed filter the core sends to
+ * the plugin (`host`, `all`); unknown keys are rejected.
+ */
+export const resourceListQuerySchema = z
+  .object({
+    host: resourceFilterSchema.shape.host,
+    all: z
+      .enum(['true', 'false', '1', '0'])
+      .optional()
+      .transform((value) => (value === undefined ? undefined : value === 'true' || value === '1')),
+  })
+  .strict()
+  .transform((q): ResourceFilter => {
+    const filter: ResourceFilter = {};
+    if (q.host !== undefined) filter.host = q.host;
+    if (q.all !== undefined) filter.all = q.all;
+    return filter;
+  });

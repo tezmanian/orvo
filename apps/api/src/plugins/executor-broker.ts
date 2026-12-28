@@ -31,6 +31,7 @@ import {
   PROXMOX_MAX_VMID,
   PROXMOX_MIN_VMID,
   proxmoxNodePattern,
+  READ_ONLY_EXECUTOR_ACTIONS,
 } from './rpc/protocol.js';
 import { RpcHandlerError } from './rpc/transport.js';
 
@@ -58,6 +59,11 @@ export interface InvokeContext {
   confirmed: boolean;
   /** Absolute end of the invoke (ms since epoch); executor calls end with it. */
   deadline: number;
+  /**
+   * `read-only` is the context of `plugin.resources.list`: no resource, only
+   * the actions in READ_ONLY_EXECUTOR_ACTIONS, never a write or a token.
+   */
+  mode?: 'read-only';
 }
 
 interface ActiveInvoke extends InvokeContext {
@@ -337,6 +343,9 @@ export class ExecutorBroker {
       }
     } catch {
       return 'permission_not_approved';
+    }
+    if (context.mode === 'read-only') {
+      return READ_ONLY_EXECUTOR_ACTIONS.has(call.action) ? undefined : 'read_only_context';
     }
     if (
       context.resourceKind === WIREGUARD_INTERFACE_KIND ||

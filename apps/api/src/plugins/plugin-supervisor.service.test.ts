@@ -529,3 +529,27 @@ describe('invoke and status events', () => {
     expect(calls).toEqual([['provider', 'core.executor.invoke', { a: 1 }]]);
   });
 });
+
+describe('listResources (plugin.resources.list)', () => {
+  const params = { invokeId: 'i-1', kind: 'fake.box' };
+
+  it('lists only on a running plugin and maps failures to fixed kinds', async () => {
+    await supervisor.onModuleInit();
+    await expect(supervisor.listResources('provider', params, 500)).rejects.toMatchObject({
+      kind: 'plugin_unavailable',
+    });
+    await enable('provider');
+    const proc = spawner.last('provider');
+    await expect(supervisor.listResources('provider', params, 500)).resolves.toEqual({ items: [] });
+    expect(proc.requests).toContain('plugin.resources.list');
+    proc.behavior.list = () => Promise.reject(new Error('secret'));
+    await expect(supervisor.listResources('provider', params, 500)).rejects.toMatchObject({
+      kind: 'plugin_error',
+      message: 'plugin_error',
+    });
+    proc.behavior.list = () => Promise.resolve({ items: [{ name: 'no id' }] });
+    await expect(supervisor.listResources('provider', params, 500)).rejects.toMatchObject({
+      kind: 'plugin_error',
+    });
+  });
+});

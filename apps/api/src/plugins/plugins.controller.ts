@@ -5,6 +5,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
   Req,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -22,6 +23,7 @@ import {
   emptyBodySchema,
   parseInput,
   pluginIdSchema,
+  resourceListQuerySchema,
   resourceIdParamSchema,
   resourceKindSchema,
   toDetailView,
@@ -31,6 +33,7 @@ import { CapabilityRegistryService } from './capability-registry.service.js';
 import { PluginActionsService, type InvokeActor } from './plugin-actions.service.js';
 import { PluginCatalogService } from './plugin-catalog.service.js';
 import { PluginSupervisorService } from './plugin-supervisor.service.js';
+import { type ResourceItem, ResourceListService } from './resource-list.service.js';
 
 /**
  * Admin-only plugin catalog and approval (ADR 0003). The plugin directory is
@@ -148,7 +151,29 @@ export class PluginRegistryController {
 @Controller('resources')
 @Roles('viewer')
 export class ResourceActionsController {
-  constructor(private readonly actions: PluginActionsService) {}
+  constructor(
+    private readonly actions: PluginActionsService,
+    private readonly resources: ResourceListService,
+  ) {}
+
+  /**
+   * Items of a resource kind from the plugin that provides it; an empty list
+   * if there is none. `:kind` is a single segment, so this route never shadows
+   * `:kind/:id/actions`.
+   */
+  @SkipAudit('read-only list; nothing changes')
+  @Get(':kind')
+  items(
+    @Req() request: AuthRequest,
+    @Param('kind') kind: string,
+    @Query() query: unknown,
+  ): Promise<{ items: ResourceItem[] }> {
+    return this.resources.list(
+      actorOf(request),
+      parseInput(resourceKindSchema, kind),
+      parseInput(resourceListQuerySchema, query),
+    );
+  }
 
   @Get(':kind/:id/actions')
   async list(

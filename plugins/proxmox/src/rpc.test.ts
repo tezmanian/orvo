@@ -33,12 +33,12 @@ describe('PluginServer', () => {
   it('answers the handshake', async () => {
     const { send, out } = setup();
     await send(
-      req(1, 'core.handshake', { protocolVersion: 2, manifestVersion: 1, pluginId: 'proxmox' }),
+      req(1, 'core.handshake', { protocolVersion: 3, manifestVersion: 1, pluginId: 'proxmox' }),
     );
     expect(out[0]).toEqual({
       jsonrpc: '2.0',
       id: 1,
-      result: { protocolVersion: 2, manifestVersion: 1, pluginId: 'proxmox' },
+      result: { protocolVersion: 3, manifestVersion: 1, pluginId: 'proxmox' },
     });
   });
 
@@ -48,7 +48,7 @@ describe('PluginServer', () => {
       req(1, 'core.handshake', { protocolVersion: 1, manifestVersion: 1, pluginId: 'proxmox' }),
     );
     await send(
-      req(2, 'core.handshake', { protocolVersion: 2, manifestVersion: 1, pluginId: 'other' }),
+      req(2, 'core.handshake', { protocolVersion: 3, manifestVersion: 1, pluginId: 'other' }),
     );
     expect(out.map((m) => (m['error'] as { code: number }).code)).toEqual([-32602, -32602]);
   });

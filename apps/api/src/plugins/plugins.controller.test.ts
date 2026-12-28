@@ -4,6 +4,7 @@ import { ExecutorClient } from '../executor/executor.client.js';
 import { PLUGIN_SPAWNER } from './plugin-process.js';
 import { PluginsModule } from './plugins.module.js';
 import {
+  listerManifest,
   consumerManifest,
   FakeSpawner,
   mockExecutor,
@@ -410,5 +411,47 @@ describe('plugin registry and actions', () => {
     ]) {
       expect((await post(operator, path, { command: 'id' })).status, path).toBe(404);
     }
+  });
+});
+
+describe('resource lists', () => {
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 50));
+
+  it('serves GET /api/resources/:kind from the plugin and keeps the actions routes', async () => {
+    fixture.write('lister', listerManifest());
+    await start();
+    const viewer = await h.user('viewer');
+    expect((await h.send('GET', '/api/resources/fake.item')).status).toBe(401);
+    // Not enabled yet: empty, not an error.
+    expect((await h.send('GET', '/api/resources/fake.item', { as: viewer })).body).toEqual({
+      items: [],
+    });
+    await h.send('POST', '/api/plugins/lister/approve', {
+      as: admin,
+      body: { permissions: ['resources.read', 'executor.invoke'] },
+    });
+    await h.send('POST', '/api/plugins/lister/enable', { as: admin, body: {} });
+    await flush();
+    spawner.last('lister').behavior.list = () =>
+      Promise.resolve({ items: [{ id: 'a1', name: 'one', state: 'ok' }] });
+    const list = await h.send('GET', '/api/resources/fake.item?host=h1', { as: viewer });
+    expect([list.status, list.body]).toEqual([
+      200,
+      { items: [{ id: 'a1', name: 'one', state: 'ok' }] },
+    ]);
+    // The new route does not shadow the actions routes.
+    const actions = await h.send('GET', '/api/resources/fake.item/a1/actions', { as: viewer });
+    expect([actions.status, actions.body]).toEqual([200, { actions: [] }]);
+    // Bad kind, unknown query keys: 400.
+    expect((await h.send('GET', '/api/resources/BAD%20KIND', { as: viewer })).status).toBe(400);
+    expect((await h.send('GET', '/api/resources/fake.item?cmd=ls', { as: viewer })).status).toBe(
+      400,
+    );
+    // Disabled again: empty.
+    await h.send('POST', '/api/plugins/lister/disable', { as: admin, body: {} });
+    await flush();
+    expect((await h.send('GET', '/api/resources/fake.item', { as: viewer })).body).toEqual({
+      items: [],
+    });
   });
 });

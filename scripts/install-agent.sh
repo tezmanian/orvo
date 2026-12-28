@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Installs the Orvo host agent: verifies the SHA-256 checksum of the binary,
-# creates an unprivileged user and state directory, installs a hardened systemd
+# Installs the Orvo host agent: verifies the SSH signature of SHA256SUMS and
+# the SHA-256 checksum of the binary, creates an unprivileged user and state directory, installs a hardened systemd
 # unit and starts the service only after a successful enrolment.
 #
 # Download this script, read it, then run it from disk. Never pipe it into a
@@ -27,7 +27,11 @@ Usage: install-agent.sh --executor URL --ca-file FILE [options]
   --version V       release version, appended to --base-url as /V
   --binary FILE     local binary instead of a download (offline install)
   --sums FILE       local SHA256SUMS instead of a download
-  --dry-run         verify the checksum, change nothing, print the plan
+  --sums-sig FILE   local signature of SHA256SUMS (required with --binary/--sums)
+  --insecure-skip-signature
+                    skip the signature check. Only for local tests: needs
+                    --binary, --sums and --prefix. Never use it on a real host.
+  --dry-run         verify signature and checksum, change nothing, print the plan
   --prefix DIR      install below DIR instead of / (testing, no root needed)
 USAGE
   exit 2
@@ -38,8 +42,24 @@ die() {
   exit 1
 }
 
+# Release signing: SHA256SUMS is signed with an SSH key (ssh-keygen -Y sign,
+# namespace below). The public key is pinned here because this script is
+# downloaded on its own; release/allowed_signers in the repository must hold
+# exactly the same lines (checked by scripts/test-install-agent.sh).
+# While the placeholder is in place every signature check fails (fail closed).
+# See docs/host-agent.md for rotation (valid-after/valid-before) and revocation.
+release_principal="orvo-release"
+release_namespace="orvo-agent-release"
+# BEGIN ALLOWED_SIGNERS
+release_allowed_signers() {
+  cat <<'SIGNERS'
+orvo-release namespaces="orvo-agent-release" ssh-ed25519 REPLACE_WITH_RELEASE_PUBLIC_KEY
+SIGNERS
+}
+# END ALLOWED_SIGNERS
+
 executor="" ca_file="" token_file="" units="" base_url="" version=""
-binary="" sums="" dry_run=0 prefix="" enable_wg=0 wg_ifaces=""
+binary="" sums="" sums_sig="" insecure_skip=0 dry_run=0 prefix="" enable_wg=0 wg_ifaces=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -47,6 +67,7 @@ while [ $# -gt 0 ]; do
     --help | -h) usage ;;
     --dry-run) dry_run=1; shift; continue ;;
     --enable-wireguard) enable_wg=1; shift; continue ;;
+    --insecure-skip-signature) insecure_skip=1; shift; continue ;;
   esac
   [ $# -ge 2 ] || die "option $1 needs a value"
   case "$1" in
@@ -59,6 +80,7 @@ while [ $# -gt 0 ]; do
     --version) version="$2" ;;
     --binary) binary="$2" ;;
     --sums) sums="$2" ;;
+    --sums-sig) sums_sig="$2" ;;
     --prefix) prefix="$2" ;;
     *) die "unknown option: $1" ;;
   esac
@@ -81,6 +103,20 @@ if [ -z "$binary$sums" ] && [ -z "$base_url" ]; then
 fi
 { [ -n "$binary" ] && [ -n "$sums" ]; } || { [ -z "$binary$sums" ] || die "--binary and --sums go together"; }
 [ -z "$prefix" ] || [[ "$prefix" == /* ]] || die "--prefix must be an absolute path"
+if [ -n "$prefix" ]; then
+  # Canonicalise (//, /., /./, /a/.., symlinks to /) so that every spelling of
+  # the system root is treated as "no prefix".
+  prefix="$(realpath -m -- "$prefix")" || die "cannot normalise --prefix"
+  [ "$prefix" != "/" ] || prefix=""
+fi
+if [ "$insecure_skip" -eq 1 ]; then
+  { [ -n "$binary" ] && [ -n "$sums" ] && [ -n "$prefix" ]; } ||
+    die "--insecure-skip-signature is only allowed with --binary, --sums and a non-root --prefix (local tests)"
+  [ -z "$sums_sig" ] || die "--sums-sig and --insecure-skip-signature exclude each other"
+elif [ -n "$binary" ]; then
+  [ -n "$sums_sig" ] || die "--sums-sig is required with --binary/--sums (the signature of SHA256SUMS)"
+fi
+[ -z "$sums_sig" ] || [ -n "$binary" ] || die "--sums-sig goes with --binary and --sums"
 
 if [ -n "$units" ]; then
   IFS=',' read -r -a unit_list <<<"$units"
@@ -147,18 +183,53 @@ if [ -n "$binary" ]; then
   [ -f "$binary" ] && [ -f "$sums" ] || die "--binary or --sums not found"
   cp -- "$binary" "$tmp/$name"
   cp -- "$sums" "$tmp/SHA256SUMS"
+  if [ "$insecure_skip" -eq 0 ]; then
+    [ -f "$sums_sig" ] || die "signature file not found: $sums_sig"
+    cp -- "$sums_sig" "$tmp/SHA256SUMS.sig"
+  fi
 else
   url="${base_url%/}"
   [ -z "$version" ] || url="$url/$version"
   command -v curl >/dev/null 2>&1 || die "curl is required for the download"
-  for f in "$name" SHA256SUMS; do
+  for f in "$name" SHA256SUMS SHA256SUMS.sig; do
     curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
       --proto-redir '=https' --output "$tmp/$f" -- "$url/$f" ||
       die "download failed: $url/$f"
   done
 fi
 
-# --- 3. verify the checksum BEFORE anything is changed ----------------------
+# --- 3. verify the signature, then the checksum, BEFORE anything is changed --
+
+if [ "$insecure_skip" -eq 1 ]; then
+  echo "install-agent: WARNING: --insecure-skip-signature - the signature of SHA256SUMS is NOT verified (local test only)" >&2
+else
+  [ -s "$tmp/SHA256SUMS.sig" ] || die "SHA256SUMS.sig is missing or empty - refusing to install an unsigned release"
+  command -v ssh-keygen >/dev/null 2>&1 ||
+    die "ssh-keygen (OpenSSH 8.0 or newer) is required to verify the release signature"
+  if command -v ssh >/dev/null 2>&1; then
+    ssh_ver="$(ssh -V 2>&1 || true)"
+    if [[ "$ssh_ver" =~ OpenSSH_([0-9]+)\. ]] && [ "${BASH_REMATCH[1]}" -lt 8 ]; then
+      die "OpenSSH 8.0 or newer is required to verify the release signature (found ${BASH_REMATCH[0]})"
+    fi
+  fi
+  signers="$tmp/allowed_signers"
+  if [ -n "$prefix" ] && [ -n "${ORVO_TEST_ALLOWED_SIGNERS:-}" ]; then
+    # Test hook, honoured only together with --prefix.
+    cp -- "$ORVO_TEST_ALLOWED_SIGNERS" "$signers"
+  else
+    release_allowed_signers >"$signers"
+  fi
+  if grep -q 'REPLACE_WITH_RELEASE_PUBLIC_KEY' "$signers"; then
+    die "no release public key is pinned in this installer yet (placeholder) - refusing to install"
+  fi
+  if ! ssh-keygen -Y verify -f "$signers" -I "$release_principal" -n "$release_namespace" \
+    -s "$tmp/SHA256SUMS.sig" <"$tmp/SHA256SUMS" >"$tmp/verify.out" 2>&1; then
+    die "SIGNATURE INVALID for SHA256SUMS - aborting, nothing was changed (OpenSSH 8.0 or newer is required)"
+  fi
+  echo "install-agent: signature of SHA256SUMS verified" >&2
+fi
+
+# --- 3b. verify the checksum ------------------------------------------------
 
 awk -v n="$name" '($2 == n || $2 == "*" n) { print $1 "  " n }' "$tmp/SHA256SUMS" >"$tmp/entry"
 [ "$(wc -l <"$tmp/entry")" -eq 1 ] || die "SHA256SUMS has no (or an ambiguous) entry for $name"
@@ -173,7 +244,7 @@ if [ ! -x "$wg_path" ]; then
 fi
 
 if [ "$dry_run" -eq 1 ]; then
-  echo "install-agent: dry run - would install $bin_path, $conf_path, $unit_path and enrol" >&2
+  echo "install-agent: dry run - signature and checksum checked; would install $bin_path, $conf_path, $unit_path and enrol" >&2
   if [ "$enable_wg" -eq 1 ]; then
     echo "install-agent: dry run - would also write $dropin_path (CAP_NET_ADMIN, AF_NETLINK)" >&2
   fi

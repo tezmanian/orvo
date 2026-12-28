@@ -421,7 +421,14 @@ its own client certificate; there is no infrastructure token on the host.
 `scripts/install-agent.sh` installs the agent; `docs/host-agent.md` is the
 step-by-step guide. The script verifies the SHA-256 checksum of the binary
 against `SHA256SUMS` before it changes anything (a missing entry or a mismatch
-aborts), accepts downloads over https only (`curl --proto '=https'`, private
+aborts). Before that it verifies the SSH signature of `SHA256SUMS`
+(`ssh-keygen -Y verify`, namespace `orvo-agent-release`, principal
+`orvo-release`, `SHA256SUMS.sig`) against the public key pinned in the script
+(same lines as `release/allowed_signers`); a missing or invalid signature, a
+placeholder key, a missing `ssh-keygen` or OpenSSH older than 8.0 abort
+(fail closed). `--insecure-skip-signature` exists for local tests only (needs
+`--binary`, `--sums` and `--prefix`). `scripts/sign-agent-release.sh` creates
+and verifies the signature, accepts downloads over https only (`curl --proto '=https'`, private
 temporary directory) and is never meant to be piped into a shell. It creates
 the user `orvo-agent`, the state directory (0700), the configuration (0640),
 and a hardened systemd unit (`NoNewPrivileges`, `ProtectSystem=strict`,
@@ -430,10 +437,16 @@ syscall filter, `AF_UNIX` kept for `systemctl show`). The token comes from a
 `0600` file or stdin, never an argument. The service is enabled only after
 `orvo-agent enrol` succeeded; an existing `agent.crt` is never overwritten, so
 re-runs are idempotent. `scripts/build-agent-release.sh` (`pnpm release:agent`)
-builds linux/amd64 and linux/arm64 into `dist/agent` with a `SHA256SUMS`;
+builds linux/amd64 and linux/arm64 into `dist/agent` with a `SHA256SUMS`
+(`-trimpath`, `-buildvcs=false`, `CGO_ENABLED=0`, version via ldflags; with
+`CI=true` a missing Go is an error). CI is meant to run it plus
+`scripts/check-shell.sh` on every push/PR and verify the checksums; a
+`release.yml` workflow triggered only by tags `agent-v*` builds the same files
+and publishes them with `SHA256SUMS` as GitHub Release assets (only that job
+has `contents: write`);
 `scripts/test-install-agent.sh` (part of `pnpm check:sh`) tests the installer
-with local files only. Release signing is not part of this yet, and the unit
-has not been tested on a real host.
+with local files only. The release workflow that signs the release is added separately;
+the unit has not been tested on a real host.
 
 ## Action registry, authorisation and confirmation
 
@@ -1057,7 +1070,7 @@ plugins. Package: `services/executor/internal/unifi` (standard library only).
 `unifi.site`, `unifi.device`, `unifi.client` (category `network`, source label
 `UniFi`, no navigation), three table views, the destructive `restart` action
 for devices and the permissions `resources.read`, `resources.write`,
-`executor.invoke`. The process (`dist/index.js`) speaks protocol 2 over stdio
+`executor.invoke`. The process (`dist/index.js`) speaks protocol 3 over stdio
 (handshake, health, shutdown, `plugin.invoke`); `src/handlers.ts` maps
 `site.list`, `device.list`, `client.list` and `restart` to the four executor
 actions via `core.executor.invoke`, with host and site taken from the
@@ -1290,14 +1303,14 @@ calls are described in the next section.
   characters is ever logged. Every child stream has an `error` handler.
 - **Protocol** (`rpc/protocol.ts`, `rpc/transport.ts`): JSON-RPC 2.0, one message
   per line. Methods the core calls: `core.handshake`, `core.health`,
-  `core.shutdown`, `plugin.invoke`; the only method a plugin may call is
+  `core.shutdown`, `plugin.invoke`, `plugin.resources.list` (protocol 3); the only method a plugin may call is
   `core.executor.invoke` (see below). Nothing else exists (no command or HTTP
   method), everything else from the plugin gets `-32601`. Messages are limited to 64 KiB (enforced while
   buffering) and validated with zod; oversized, non-JSON or schema-violating
   input closes the connection and counts as a failure. Requests time out via
   the injected scheduler.
 - **Handshake**: first exchange; the plugin must answer with the same protocol
-  version (`2`), a supported `manifestVersion` (current and current - 1) equal to
+  version (`3`), a supported `manifestVersion` (current and current - 1) equal to
   its manifest, and its plugin id. Anything else fails the start.
 - **Supervision** (`PluginSupervisorService`): spawn, handshake, health polling
   (every 10 s, 5 s timeout, two consecutive misses cause a restart), restart
@@ -1358,6 +1371,10 @@ browser ─▶ 127.0.0.1:3000 ─▶ web ──app-net (internal)──▶ api �
   the compose file and Dockerfiles statically: digest pins, non-root, socket
   only in the executor, loopback port binding, hardening options, no database
   service, no secrets.
+- **Scripts.** `scripts/install.sh` and `scripts/update.sh` wrap the manual
+  steps (prerequisite checks, `.env` creation, pin check, backup, health wait,
+  printed rollback steps); `scripts/test-deploy-scripts.sh` tests them with fake
+  `docker`/`git`.
 - **Backup.** SQLite file (consistent copy) plus `executor-data`; the
   credential key is kept separately (see `deploy/README.md`).
 
@@ -1396,6 +1413,29 @@ this section specifies the two protocol methods added in protocol version 2
   and still includes `executor.invoke` for plugins that requested it (403
   `permission_denied`) -> `plugin.invoke` (503 `plugin_unavailable`, 502
   `plugin_error`, 504 `plugin_timeout`; 30 s). Plugin text is never passed on.
+- **`plugin.resources.list`** (core -> plugin, protocol 3, `ResourceListService`):
+  `{ invokeId, kind, filter? }` (filter: closed object with `host` and `all`) ->
+  `{ items: [{ id, ...scalar fields }] }`, at most 32 KiB and 500 items, 15 s
+  timeout. Provider: the running, enabled plugin that declares the kind under
+  `resources`, holds `resources.read` and has a table view for it
+  (`CapabilityRegistryService.providerFor`); none means an empty list. The
+  answer is validated against the table's column fields (+ `id`; unknown keys,
+  non-scalar values and values over 500 characters are rejected, 502
+  `plugin_error`; 503/504 as for `plugin.invoke`); plugin text is never passed
+  on and reads are not audited. The call runs in a **read-only broker context**:
+  `core.executor.invoke` accepts only the enumerated actions of
+  `READ_ONLY_EXECUTOR_ACTIONS` (the `*.list` actions and `proxmox.cluster.status`),
+  every other action is `permission_denied` without audit side effects or tokens,
+  and the context ends with the list call.
+- **Generic log route**: `GET /api/resources/:kind/:id/logs`
+  (`ResourceLogsController`) uses a fixed core table kind -> executor stream
+  action (`docker.container` -> `docker.container.logs`, with the parser of the
+  `<host>:<container>` id); a new kind needs its own entry. The gate (kind in the
+  table, running enabled plugin with `container.logs`, else 404) runs before the
+  shared `LogStreamLimiter` (`streams/`, module singleton, also used by the
+  legacy `/api/docker` log route). Pump logic (`streams/log-pump.ts`), heartbeat
+  and 5-minute limit are shared; audit entries `plugin.resource_logs_start` and
+  `plugin.resource_logs_end` carry counts, duration and reason, never log lines.
 - **`plugin.invoke`** (core -> plugin): `{ invokeId, action, resourceKind,
 resourceId, input }` -> `{ data? }` (result at most 32 KiB). `invokeId` is the
   correlation id of this user call.
@@ -1632,7 +1672,7 @@ log, Docker summary.
 ## Docker plugin
 
 `plugins/docker` (`@orvo/plugin-docker`, ADR 0003) is the first first-party plugin. It holds no
-credentials and only talks to the core over stdio JSON-RPC (protocol v2).
+credentials and only talks to the core over stdio JSON-RPC (protocol v3).
 
 - **Manifest** (`manifest.json`, the file the catalog reads): resources `docker.host` (category
   `host`) and `docker.container` (category `workload`), both with source label `Docker`, so they

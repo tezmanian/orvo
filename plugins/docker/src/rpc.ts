@@ -1,4 +1,4 @@
-import { handleInvoke } from './actions.js';
+import { handleInvoke, handleList } from './actions.js';
 import {
   CoreRpcError,
   CoreTimeoutError,
@@ -12,6 +12,7 @@ import {
   PROTOCOL_VERSION,
   handshakeParamsSchema,
   invokeParamsSchema,
+  listParamsSchema,
   requestSchema,
   responseSchema,
 } from './protocol.js';
@@ -39,7 +40,7 @@ interface Pending {
 
 /**
  * Newline-delimited JSON-RPC 2.0 server on stdio. Answers the fixed core
- * methods and sends `core.executor.invoke` requests while a `plugin.invoke`
+ * methods (including `plugin.resources.list`) and sends `core.executor.invoke` requests while a `plugin.invoke`
  * is in flight. It never logs message content.
  */
 export class PluginServer {
@@ -168,6 +169,11 @@ export class PluginServer {
           const parsed = invokeParamsSchema.safeParse(params);
           if (!parsed.success) return this.fail(id, ERROR_CODES.INVALID_PARAMS, 'Invalid params');
           return this.reply(id, await handleInvoke(this.client, parsed.data));
+        }
+        case 'plugin.resources.list': {
+          const parsed = listParamsSchema.safeParse(params);
+          if (!parsed.success) return this.fail(id, ERROR_CODES.INVALID_PARAMS, 'Invalid params');
+          return this.reply(id, await handleList(this.client, parsed.data));
         }
         default:
           return this.fail(id, ERROR_CODES.METHOD_NOT_FOUND, 'Method not found');

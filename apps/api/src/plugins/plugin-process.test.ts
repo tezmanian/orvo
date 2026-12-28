@@ -35,7 +35,7 @@ describe('buildPluginEnv', () => {
       LANG: 'C',
       TZ: 'UTC',
       ORVO_PLUGIN_ID: 'fake-provider',
-      ORVO_PLUGIN_PROTOCOL: '2',
+      ORVO_PLUGIN_PROTOCOL: '3',
     });
     expect(JSON.stringify(env)).not.toMatch(/secret|postgres|tok/i);
   });
