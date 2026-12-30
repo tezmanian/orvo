@@ -1,6 +1,7 @@
 package dococd
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -38,7 +39,7 @@ type route struct {
 
 // The complete set of requests this package can send. The test
 // TestAllowlistIsPinned fixes it; adding a route needs a conscious change
-// there. Only GET exists in this part.
+// there. GET reads; exactly six POST routes write. There is no DELETE route.
 var (
 	routeHealth      = route{http.MethodGet, "/v1/health"}
 	routeRuns        = route{http.MethodGet, "/v1/api/runs"}
@@ -48,13 +49,24 @@ var (
 	routeJobs        = route{http.MethodGet, "/v1/api/jobs"}
 	routeSyncWindows = route{http.MethodGet, "/v1/api/sync-windows"}
 
-	allowedRoutes = []route{routeHealth, routeRuns, routeRun, routeProjects, routeProject, routeJobs, routeSyncWindows}
+	routeProjectStart    = route{http.MethodPost, "/v1/api/project/{name}/start"}
+	routeProjectStop     = route{http.MethodPost, "/v1/api/project/{name}/stop"}
+	routeProjectRestart  = route{http.MethodPost, "/v1/api/project/{name}/restart"}
+	routeProjectRecreate = route{http.MethodPost, "/v1/api/project/{name}/recreate"}
+	routePollRun         = route{http.MethodPost, "/v1/api/poll/run"}
+	routeJobRun          = route{http.MethodPost, "/v1/api/job/{job}/run"}
+
+	allowedRoutes = []route{
+		routeHealth, routeRuns, routeRun, routeProjects, routeProject, routeJobs, routeSyncWindows,
+		routeProjectStart, routeProjectStop, routeProjectRestart, routeProjectRecreate, routePollRun, routeJobRun,
+	}
 )
 
 // placeholderRE maps a path placeholder to the pattern its value must match.
 var placeholderRE = map[string]*regexp.Regexp{
 	"id":   runIDRE,
 	"name": projectNameRE,
+	"job":  jobNameRE,
 }
 
 // SecretSource is the part of the credential store the client needs.
@@ -64,7 +76,7 @@ type SecretSource interface {
 }
 
 // Client is a doco-cd API client for one endpoint. It has no generic request
-// method: everything goes through get (GET only, fixed route allowlist).
+// method: everything goes through get and post (fixed route allowlist).
 type Client struct {
 	ep      Endpoint
 	base    string
@@ -72,6 +84,12 @@ type Client struct {
 	secrets SecretSource
 	timeout time.Duration
 	maxBody int64
+
+	// pollInterval and pollDeadline drive the run polling of job.run with
+	// wait=false (see waitForRun).
+	pollInterval time.Duration
+	pollDeadline time.Duration
+	writeReserve time.Duration
 }
 
 // NewClient builds a client for a validated endpoint. It verifies that the
@@ -130,6 +148,10 @@ func NewClient(ep Endpoint, secrets SecretSource) (*Client, error) {
 		secrets: secrets,
 		timeout: ep.timeout(),
 		maxBody: maxResponseBytes,
+
+		pollInterval: runPollInterval,
+		pollDeadline: runPollDeadline,
+		writeReserve: writeTimeoutReserve,
 	}, nil
 }
 
@@ -408,7 +430,7 @@ func (c *Client) ListSyncWindows(ctx context.Context) (SyncWindowList, error) {
 // buildPath fills the placeholders of an allowlisted route. Every value is
 // validated against its pattern first and escaped afterwards.
 func buildPath(r route, vals map[string]string) (string, error) {
-	if r.method != http.MethodGet || !routeAllowed(r) {
+	if !routeAllowed(r) {
 		return "", errors.New("route is not allowed")
 	}
 	path := r.path
@@ -438,56 +460,84 @@ func routeAllowed(r route) bool {
 	return false
 }
 
-// get is the only function that sends requests: GET to an allowlisted route.
-// It adds the API key, applies timeout and size limit and maps failures to
-// action errors. The key never appears in errors or reasons, and upstream
-// bodies are never passed on in errors.
+// get sends a GET to an allowlisted route and returns the response body.
 func (c *Client) get(ctx context.Context, r route, pathVals map[string]string, query url.Values) ([]byte, error) {
-	path, err := buildPath(r, pathVals)
-	if err != nil {
+	if r.method != http.MethodGet {
 		return nil, invalidParams("invalid request parameters")
 	}
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	_, body, err := c.send(ctx, r, pathVals, query, nil, c.timeout)
+	return body, err
+}
+
+// post sends a POST to an allowlisted route and returns the status (200 or
+// 202) and the response body. It is the only POST sender. body is nil or a
+// JSON document built by this package (only poll sends one); timeout is the
+// HTTP timeout of this call.
+func (c *Client) post(ctx context.Context, r route, pathVals map[string]string, query url.Values, body []byte, timeout time.Duration) (int, []byte, error) {
+	if r.method != http.MethodPost || len(body) > maxRequestBytes {
+		return 0, nil, invalidParams("invalid request parameters")
+	}
+	return c.send(ctx, r, pathVals, query, body, timeout)
+}
+
+// send is the shared request code of get and post: allowlisted route, API
+// key, timeout and size limit; failures are mapped to action errors. The key
+// never appears in errors or reasons, and upstream bodies are never passed on
+// in errors. It is private and has no generic caller.
+func (c *Client) send(ctx context.Context, r route, pathVals map[string]string, query url.Values, reqBody []byte, timeout time.Duration) (int, []byte, error) {
+	path, err := buildPath(r, pathVals)
+	if err != nil {
+		return 0, nil, invalidParams("invalid request parameters")
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	secret, err := c.secrets.Decrypt(c.ep.CredentialID)
 	if err != nil {
-		return nil, &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "credential unavailable"}
+		return 0, nil, &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "credential unavailable"}
 	}
 	key, err := apiKey(secret)
 	clear(secret)
 	if err != nil {
-		return nil, &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "credential unusable"}
+		return 0, nil, &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "credential unusable"}
 	}
 
 	u := c.base + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	var reader io.Reader
+	if reqBody != nil {
+		reader = bytes.NewReader(reqBody)
+	}
+	req, err := http.NewRequestWithContext(ctx, r.method, u, reader)
 	if err != nil {
-		return nil, &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "build request failed"}
+		return 0, nil, &action.Error{Code: action.CodeInternal, Message: "internal error", Reason: "build request failed"}
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("x-api-key", key)
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, mapTransportError(ctx, err)
+		return 0, nil, mapTransportError(ctx, err)
 	}
 	defer resp.Body.Close()
 
-	if aerr := mapStatus(resp.StatusCode, r.path); aerr != nil {
-		return nil, aerr
+	if aerr := mapStatus(resp.StatusCode, r.path); aerr != nil &&
+		!(r.method == http.MethodPost && resp.StatusCode == http.StatusAccepted) {
+		return 0, nil, aerr
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, c.maxBody+1))
 	if err != nil {
-		return nil, mapTransportError(ctx, err)
+		return 0, nil, mapTransportError(ctx, err)
 	}
 	if int64(len(body)) > c.maxBody {
-		return nil, upstreamError("doco-cd returned an error", "response too large for "+r.path)
+		return 0, nil, upstreamError("doco-cd returned an error", "response too large for "+r.path)
 	}
-	return body, nil
+	return resp.StatusCode, body, nil
 }
 
 // mapStatus maps an HTTP status to a fixed action error (nil for 200). The
@@ -507,6 +557,8 @@ func mapStatus(status int, tmpl string) *action.Error {
 		return upstreamError("doco-cd reported a conflict", "status 409 for "+tmpl)
 	case http.StatusServiceUnavailable:
 		return unavailable("status 503 for " + tmpl)
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return &action.Error{Code: action.CodeUpstreamTimeout, Message: "doco-cd timed out", Reason: "status " + strconv.Itoa(status) + " for " + tmpl}
 	}
 	return upstreamError("doco-cd returned an error", "unexpected status "+strconv.Itoa(status)+" for "+tmpl)
 }

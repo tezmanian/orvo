@@ -38,18 +38,28 @@ func run(d *action.Dispatcher, role, act, target, params string) (any, error) {
 
 func TestRegisteredActions(t *testing.T) {
 	_, reg, _ := setup(t)
-	want := []string{
+	reads := []string{
 		"dococd.api.health", "dococd.job.list", "dococd.project.get", "dococd.project.list",
 		"dococd.run.get", "dococd.run.list", "dococd.syncwindow.list",
 	}
-	got := reg.Names()
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("actions = %v\nwant     %v", got, want)
+	writes := map[string]bool{ // name -> destructive
+		"dococd.job.run": true, "dococd.poll.trigger": false, "dococd.project.recreate": true,
+		"dococd.project.restart": true, "dococd.project.start": false, "dococd.project.stop": true,
 	}
-	for _, n := range got {
-		s, _ := reg.Lookup(n)
-		if s.MinRole != action.RoleViewer || s.Destructive {
-			t.Errorf("%s: role=%v destructive=%v", n, s.MinRole, s.Destructive)
+	got := reg.Names()
+	if len(got) != len(reads)+len(writes) {
+		t.Fatalf("actions = %v", got)
+	}
+	for _, n := range reads {
+		s, ok := reg.Lookup(n)
+		if !ok || s.MinRole != action.RoleViewer || s.Destructive {
+			t.Errorf("%s: ok=%v role=%v destructive=%v", n, ok, s.MinRole, s.Destructive)
+		}
+	}
+	for n, destructive := range writes {
+		s, ok := reg.Lookup(n)
+		if !ok || s.MinRole != action.RoleOperator || s.Destructive != destructive {
+			t.Errorf("%s: ok=%v role=%v destructive=%v", n, ok, s.MinRole, s.Destructive)
 		}
 	}
 }
