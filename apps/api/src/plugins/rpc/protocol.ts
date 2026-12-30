@@ -273,6 +273,21 @@ export const EXECUTOR_ACTIONS = [
   'wireguard.peer.list',
   'wireguard.peer.add',
   'wireguard.peer.remove',
+  // doco-cd (ADR 0002/0009). No project delete, no storage compaction, no Swarm
+  // stack actions, no MCP, no profiling: they are deliberately not listed.
+  'dococd.api.health',
+  'dococd.run.list',
+  'dococd.run.get',
+  'dococd.project.list',
+  'dococd.project.get',
+  'dococd.job.list',
+  'dococd.syncwindow.list',
+  'dococd.project.start',
+  'dococd.project.stop',
+  'dococd.project.restart',
+  'dococd.project.recreate',
+  'dococd.poll.trigger',
+  'dococd.job.run',
 ] as const;
 export type ExecutorAction = (typeof EXECUTOR_ACTIONS)[number];
 
@@ -295,6 +310,13 @@ export const READ_ONLY_EXECUTOR_ACTIONS: ReadonlySet<ExecutorAction> = new Set<E
   'k8s.pod.list',
   'wireguard.interface.list',
   'wireguard.peer.list',
+  'dococd.api.health',
+  'dococd.run.list',
+  'dococd.run.get',
+  'dococd.project.list',
+  'dococd.project.get',
+  'dococd.job.list',
+  'dococd.syncwindow.list',
 ]);
 
 export const hostPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
@@ -438,6 +460,36 @@ export function isWireGuardEndpoint(value: string): boolean {
   return hostnameRe.test(host) && !host.includes('..');
 }
 
+/** doco-cd patterns and bounds; same as the executor (internal/dococd). */
+export const dococdContextPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
+export const dococdProjectPattern = /^[a-z0-9][a-z0-9_.-]{0,99}$/;
+export const dococdServicePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/;
+export const dococdJobPattern = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+export const dococdRepositoryPattern = /^[A-Za-z0-9][A-Za-z0-9_./-]{0,199}$/;
+export const dococdRunIdPattern = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+export const DOCOCD_MAX_RUN_LIMIT = 200;
+export const DOCOCD_MAX_TIMEOUT_SECONDS = 120;
+export const DOCOCD_RUN_STATUSES = [
+  'accepted',
+  'running',
+  'succeeded',
+  'failed',
+  'skipped',
+] as const;
+export const DOCOCD_RUN_TRIGGERS = [
+  'webhook',
+  'poll',
+  'scheduled_job',
+  'mirror_compaction',
+] as const;
+
+/** Pattern of `args.name` per doco-cd action (it names a project, a job or a repository). */
+function dococdNamePattern(action: string): RegExp {
+  if (action === 'dococd.job.run') return dococdJobPattern;
+  if (action === 'dococd.poll.trigger') return dococdRepositoryPattern;
+  return dococdProjectPattern;
+}
+
 const ARG_FIELDS = [
   'id',
   'all',
@@ -454,6 +506,14 @@ const ARG_FIELDS = [
   'allowedIps',
   'endpoint',
   'publicKey',
+  'context',
+  'service',
+  'stack',
+  'wait',
+  'timeout',
+  'limit',
+  'status',
+  'trigger',
 ] as const;
 const ALLOWED_ARGS: Record<string, readonly (typeof ARG_FIELDS)[number][]> = {
   docker: ['id', 'all'],
@@ -461,6 +521,18 @@ const ALLOWED_ARGS: Record<string, readonly (typeof ARG_FIELDS)[number][]> = {
   proxmox: ['node', 'type', 'vmid'],
   k8s: ['namespace', 'kind', 'name', 'replicas'],
   wireguard: ['interface', 'allowedIps', 'endpoint', 'publicKey'],
+  dococd: [
+    'id',
+    'name',
+    'context',
+    'service',
+    'stack',
+    'wait',
+    'timeout',
+    'limit',
+    'status',
+    'trigger',
+  ],
 };
 
 /**
@@ -469,7 +541,11 @@ const ALLOWED_ARGS: Record<string, readonly (typeof ARG_FIELDS)[number][]> = {
  * Which `args` fields are allowed depends on the action family: Docker actions
  * take `id`/`all` only, UniFi actions `site`/`mac` only, Proxmox actions
  * `node`/`type`/`vmid` only, Kubernetes actions `namespace`/`kind`/`name`/`replicas` only,
- * WireGuard actions `interface`/`allowedIps`/`endpoint`/`publicKey` only.
+ * WireGuard actions `interface`/`allowedIps`/`endpoint`/`publicKey` only,
+ * doco-cd actions `id`/`name`/`context`/`service`/`stack`/`wait`/`timeout`/
+ * `limit`/`status`/`trigger` only. `id` and `name` are shared by several
+ * families, so their patterns are checked per family (doco-cd: per action) in
+ * the refinement below.
  */
 export const executorInvokeParamsSchema = z
   .object({
@@ -478,7 +554,7 @@ export const executorInvokeParamsSchema = z
     host: z.string().regex(hostPattern),
     args: z
       .object({
-        id: z.string().regex(containerPattern).optional(),
+        id: z.string().max(200).optional(),
         all: z.boolean().optional(),
         site: z.string().regex(sitePattern).optional(),
         mac: z
@@ -491,7 +567,7 @@ export const executorInvokeParamsSchema = z
         vmid: z.number().int().min(PROXMOX_MIN_VMID).max(PROXMOX_MAX_VMID).optional(),
         namespace: z.string().max(63).regex(k8sNamespacePattern).optional(),
         kind: z.enum(K8S_KINDS).optional(),
-        name: z.string().max(K8S_MAX_NAME_LENGTH).regex(k8sNamePattern).optional(),
+        name: z.string().max(K8S_MAX_NAME_LENGTH).optional(),
         replicas: z.number().int().optional(),
         interface: z
           .string()
@@ -501,13 +577,35 @@ export const executorInvokeParamsSchema = z
         allowedIps: z.string().max(400).regex(wireguardAllowedIpsPattern).optional(),
         endpoint: z.string().regex(wireguardEndpointPattern).optional(),
         publicKey: z.string().refine(isWireGuardKey).optional(),
+        context: z.string().regex(dococdContextPattern).optional(),
+        service: z.string().regex(dococdServicePattern).optional(),
+        stack: z.string().regex(dococdProjectPattern).optional(),
+        wait: z.boolean().optional(),
+        timeout: z.number().int().min(1).max(DOCOCD_MAX_TIMEOUT_SECONDS).optional(),
+        limit: z.number().int().min(1).max(DOCOCD_MAX_RUN_LIMIT).optional(),
+        status: z.enum(DOCOCD_RUN_STATUSES).optional(),
+        trigger: z.enum(DOCOCD_RUN_TRIGGERS).optional(),
       })
       .strict()
       .default({}),
   })
   .strict()
   .superRefine((value, ctx) => {
-    const allowed = ALLOWED_ARGS[value.action.slice(0, value.action.indexOf('.'))] ?? [];
+    const family = value.action.slice(0, value.action.indexOf('.'));
+    const allowed = ALLOWED_ARGS[family] ?? [];
+    const { id, name } = value.args;
+    const invalid = (field: string) =>
+      ctx.addIssue({ code: 'custom', path: ['args', field], message: 'invalid value' });
+    if (
+      id !== undefined &&
+      !(family === 'dococd' ? dococdRunIdPattern : containerPattern).test(id)
+    ) {
+      invalid('id');
+    }
+    if (name !== undefined) {
+      const pattern = family === 'dococd' ? dococdNamePattern(value.action) : k8sNamePattern;
+      if (!pattern.test(name)) invalid('name');
+    }
     for (const field of ARG_FIELDS) {
       if (!allowed.includes(field) && value.args[field] !== undefined) {
         ctx.addIssue({ code: 'custom', path: ['args', field], message: 'not allowed here' });
