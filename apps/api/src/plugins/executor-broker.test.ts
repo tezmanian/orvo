@@ -2,7 +2,13 @@ import 'reflect-metadata';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ExecutorActionError } from '../executor/executor.client.js';
 import { MAX_EXECUTOR_CALLS_PER_INVOKE, type InvokeContext } from './executor-broker.js';
-import { dockerManifest, PluginStack } from './test-support.js';
+import {
+  dockerManifest,
+  dococdManifest,
+  PluginStack,
+  proxmoxManifest,
+  unifiManifest,
+} from './test-support.js';
 
 let s: PluginStack;
 const actor = { id: 'u-op', role: 'operator' };
@@ -349,6 +355,125 @@ describe('read-only context (plugin.resources.list)', () => {
     const ctx = readOnly();
     ctx.end();
     expect(await code(handle(call(ctx.invokeId, 'docker.container.list')))).toMatchObject({
+      message: 'permission_denied',
+    });
+    expect(executorCalls()).toBe(0);
+  });
+});
+
+describe('existing families are unchanged by the doco-cd allowlist', () => {
+  beforeEach(async () => {
+    await s.stop();
+    s = await new PluginStack().start({
+      docker: dockerManifest(),
+      unifi: unifiManifest(),
+      proxmox: proxmoxManifest(),
+      dococd: dococdManifest(),
+    });
+    for (const id of ['docker', 'unifi', 'proxmox', 'dococd']) await s.enable(id);
+  });
+
+  /** Every executor call in the order it happened, as [method, ...args]. */
+  const sequence = (): unknown[][] =>
+    Object.entries(s.executor)
+      .flatMap(([name, fn]) =>
+        fn.mock.calls.map((args, i) => ({
+          order: fn.mock.invocationCallOrder[i]!,
+          entry: [name, ...args],
+        })),
+      )
+      .sort((a, b) => a.order - b.order)
+      .map((c) => c.entry);
+
+  it('Docker: same client calls in the same order, same audit details', async () => {
+    const { invokeId } = s.broker.begin(context());
+    await handle(call(invokeId, 'docker.container.list', { all: true }));
+    await handle(call(invokeId, 'docker.container.inspect', { id: 'c1' }));
+    await handle(call(invokeId, 'docker.container.start', { id: 'c1' }));
+    const ctx = s.broker.begin(context({ destructive: true, confirmed: true }));
+    await handle(call(ctx.invokeId, 'docker.container.stop', { id: 'c1' }));
+    expect(sequence()).toEqual([
+      ['listContainers', actor, 'local', true],
+      ['inspectContainer', actor, 'local', 'c1'],
+      ['startContainer', actor, 'local', 'c1'],
+      ['requestConfirmation', actor, 'stop', 'local', 'c1'],
+      ['stopContainer', actor, 'local', 'c1', 'tok-secret'],
+    ]);
+    const audit = await s.auditLog('plugin.executor_invoke');
+    expect(
+      audit
+        .map((e) => e.details)
+        .sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    ).toEqual(
+      [
+        {
+          executorAction: 'docker.container.start',
+          host: 'local',
+          containerId: 'c1',
+          resourceKind: 'docker.container',
+          resourceId: 'local:c1',
+        },
+        {
+          executorAction: 'docker.container.stop',
+          host: 'local',
+          containerId: 'c1',
+          resourceKind: 'docker.container',
+          resourceId: 'local:c1',
+        },
+      ].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+    );
+  });
+
+  it('UniFi: same client calls in the same order', async () => {
+    const ctx = s.broker.begin(
+      context({
+        pluginId: 'unifi',
+        resourceKind: 'unifi.device',
+        resourceId: 'lab:default:aa:bb:cc:dd:ee:01',
+        destructive: true,
+        confirmed: true,
+      }),
+    );
+    const mac = 'aa:bb:cc:dd:ee:01';
+    await handle(call(ctx.invokeId, 'unifi.site.list', {}, 'lab'), 'unifi');
+    await handle(call(ctx.invokeId, 'unifi.device.list', { site: 'default' }, 'lab'), 'unifi');
+    await handle(
+      call(ctx.invokeId, 'unifi.device.restart', { site: 'default', mac }, 'lab'),
+      'unifi',
+    );
+    expect(sequence()).toEqual([
+      ['listUnifiSites', actor, 'lab'],
+      ['listUnifiDevices', actor, 'lab', 'default'],
+      ['requestUnifiRestartConfirmation', actor, 'lab', 'default', mac],
+      ['restartUnifiDevice', actor, 'lab', 'default', mac, 'tok-secret'],
+    ]);
+  });
+
+  it('Proxmox: same client calls in the same order', async () => {
+    const ctx = s.broker.begin(
+      context({
+        pluginId: 'proxmox',
+        resourceKind: 'proxmox.guest',
+        resourceId: 'lab:pve1:qemu:101',
+        destructive: true,
+        confirmed: true,
+      }),
+    );
+    const guest = { node: 'pve1', type: 'qemu', vmid: 101 };
+    await handle(call(ctx.invokeId, 'proxmox.node.list', {}, 'lab'), 'proxmox');
+    await handle(call(ctx.invokeId, 'proxmox.guest.start', guest, 'lab'), 'proxmox');
+    await handle(call(ctx.invokeId, 'proxmox.guest.reboot', guest, 'lab'), 'proxmox');
+    expect(sequence()).toEqual([
+      ['listProxmoxNodes', actor, 'lab'],
+      ['startProxmoxGuest', actor, 'lab', 'pve1', 'qemu', 101],
+      ['requestProxmoxPowerConfirmation', actor, 'lab', 'reboot', 'pve1', 'qemu', 101],
+      ['rebootProxmoxGuest', actor, 'lab', 'pve1', 'qemu', 101, 'tok-secret'],
+    ]);
+  });
+
+  it('doco-cd actions stay out of reach of the other resource kinds', async () => {
+    const { invokeId } = s.broker.begin(context());
+    expect(await code(handle(call(invokeId, 'dococd.api.health')))).toMatchObject({
       message: 'permission_denied',
     });
     expect(executorCalls()).toBe(0);

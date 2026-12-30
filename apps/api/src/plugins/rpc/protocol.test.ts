@@ -505,6 +505,13 @@ describe('read-only executor actions', () => {
     expect([...READ_ONLY_EXECUTOR_ACTIONS].sort()).toEqual(
       [
         'docker.container.list',
+        'dococd.api.health',
+        'dococd.job.list',
+        'dococd.project.get',
+        'dococd.project.list',
+        'dococd.run.get',
+        'dococd.run.list',
+        'dococd.syncwindow.list',
         'k8s.cluster.list',
         'k8s.namespace.list',
         'k8s.pod.list',

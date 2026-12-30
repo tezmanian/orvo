@@ -1506,7 +1506,7 @@ action, host, args }` with `action` from the fixed list
   `proxmox.{cluster.status,node.list,guest.list,guest.status,guest.start,guest.shutdown,guest.reboot,guest.stop}`;
   `k8s.{cluster.list,namespace.list,workload.list,pod.list,workload.restart,workload.scale}`;
   `wireguard.{interface.list,peer.list,peer.add,peer.remove}`;
-  strict schema.
+  `dococd.*` (see below); strict schema.
   `args` is checked per action family: Docker actions take `id`/`all` only,
   UniFi actions `site`/`mac` only, Proxmox actions `node`/`type`/`vmid` only,
   Kubernetes actions `namespace`/`kind`/`name`/`replicas` only, WireGuard actions
@@ -1629,11 +1629,46 @@ action, host, args }` with `action` from the fixed list
   `privateKey`, `presharedKey` and config-like keys as defence in depth
   (key names only). Other families' actions on a WireGuard resource and the
   reverse are `out_of_scope`.
+  doco-cd: `dococd.{api.health,run.list,run.get,project.list,project.get,job.list,syncwindow.list}`
+  (reads) and `dococd.{project.start,project.stop,project.restart,project.recreate,poll.trigger,job.run}`
+  (writes, all audited). Nothing else with the prefix `dococd.` is accepted:
+  there is no project delete, no `storage.compact`, no Swarm stack action, no
+  MCP and no profiling action, and no generic forwarding. `host` is the
+  endpoint name from the executor's `dococd.json`. Args (doco-cd actions only,
+  rejected on other families): `id` (run id), `name` (project, job or
+  repository, pattern per action as in the executor), `context` (1..63), `service`
+  (1..63), `stack`, `wait`, `timeout` (1..120), `limit` (1..200), `status`
+  (`accepted|running|succeeded|failed|skipped`), `trigger`
+  (`webhook|poll|scheduled_job|mirror_compaction`). The shared fields `id` and
+  `name` are matched per family and action in the schema refinement, so the
+  Docker and Kubernetes patterns are unchanged. Resource kind `dococd.project`
+  has the id `<endpoint>:<context>:<project>` (exactly three parts, validated
+  with the executor's patterns, otherwise `resource_without_host`). Scope: `host`
+  must be the resource's endpoint. Reads (`api.health`, `run.*`, `job.list`,
+  `syncwindow.list`) are limited to that endpoint; `project.list` needs
+  `context` (never guessed) and only for the resource's context; `project.get`
+  only for the resource's own project (`name` and `context`). `project.start|stop|
+restart|recreate` need `name` and `context` equal to the resource (`recreate`:
+  `service` optional); `job.run` needs `context` and `stack` equal to the
+  resource's context and project (`timeout` only together with `wait: true`).
+  `poll.trigger` names a repository, which is not bound to a project, so it is
+  limited to the endpoint. Missing or surplus fields are `invalid_args`, a
+  foreign project, context or stack `out_of_scope`. `stop`, `restart`, `recreate`
+  and `job.run` only if the invoked action is `destructive` and the user sent
+  `confirm: true`, otherwise `confirmation_missing` and no executor call; the
+  core requests the token (`requestDococdConfirmation`) with exactly the
+  params of the action (unset optionals are left out in both, so the executor's
+  params digest matches) and hands it to the executor call; it never reaches the
+  plugin, an error text, a log line or an audit entry. `start` and
+  `poll.trigger` need no token. A `forbidden` answer of the executor is passed on
+  as `executor_error:forbidden` without retry. Audit details: `endpoint`, `name`,
+  `context`, `service`, `stack`, `runId`, resource kind/id. The read actions are
+  in the read-only context of `plugin.resources.list`, the writes are not.
 - **Audit**: one `plugin.action_invoke` entry per user call (actor = user,
   target = plugin id, details: action id, resource kind/id, result or rejection
   reason, input field _names_ only, `confirmed`) plus `plugin.executor_invoke`
   for every broker write and every broker refusal (executor action, host,
-  container id or site/mac, for Proxmox cluster, node, type and vmid, for Kubernetes cluster, namespace, kind, name and replicas, reason). The invoke route uses `@SkipAudit` because the
+  container id or site/mac, for doco-cd endpoint, name, context, service, stack and run id, for Proxmox cluster, node, type and vmid, for Kubernetes cluster, namespace, kind, name and replicas, reason). The invoke route uses `@SkipAudit` because the
   service writes these entries itself. Input values are never audited. A failed audit write is
   logged and does not fail the call (fail open, ADR 0012).
 

@@ -438,6 +438,28 @@ export const proxmoxManifest = (over: Record<string, unknown> = {}): Record<stri
   ...over,
 });
 
+/** Fake plugin that acts on doco-cd projects through the executor. */
+export const dococdManifest = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+  manifestVersion: 1,
+  id: 'fake-dococd',
+  name: 'Fake dococd',
+  version: '0.1.0',
+  resources: [{ kind: 'dococd.project', label: 'Project' }],
+  permissions: ['resources.read', 'executor.invoke'],
+  actions: [
+    { id: 'info', label: 'Info', targets: ['dococd.project'] },
+    { id: 'start', label: 'Start', targets: ['dococd.project'] },
+    ...['stop', 'restart', 'recreate', 'run-job'].map((id) => ({
+      id,
+      label: id,
+      targets: ['dococd.project'],
+      destructive: true,
+      confirm: `${id} this project?`,
+    })),
+  ],
+  ...over,
+});
+
 /** Fake plugin that acts on Kubernetes workloads and pods through the executor. */
 export const kubernetesManifest = (
   over: Record<string, unknown> = {},
@@ -538,6 +560,19 @@ export function mockExecutor() {
     shutdownProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('shutdown')),
     rebootProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('reboot')),
     stopProxmoxGuest: vi.fn().mockResolvedValue(proxmoxPowerResult('stop')),
+    getDococdHealth: vi.fn().mockResolvedValue({ status: 'ok' }),
+    listDococdRuns: vi.fn().mockResolvedValue({ runs: [] }),
+    getDococdRun: vi.fn().mockResolvedValue({ id: 'r1', status: 'succeeded', deployments: [] }),
+    listDococdProjects: vi.fn().mockResolvedValue({ projects: [] }),
+    getDococdProject: vi.fn().mockResolvedValue({ name: 'web', containers: [] }),
+    listDococdJobs: vi.fn().mockResolvedValue({ jobs: [] }),
+    listDococdSyncWindows: vi.fn().mockResolvedValue({ syncWindows: [] }),
+    startDococdProject: vi.fn().mockResolvedValue({ status: 'done', name: 'web' }),
+    triggerDococdPoll: vi.fn().mockResolvedValue({ status: 'accepted', repository: 'org/repo' }),
+    requestDococdConfirmation: vi
+      .fn()
+      .mockResolvedValue({ token: 'tok-secret', expiresAt: 'later' }),
+    runDococdDestructive: vi.fn().mockResolvedValue({ status: 'done', name: 'web' }),
     listKubernetesClusters: vi.fn().mockResolvedValue({ clusters: [{ name: 'prod' }] }),
     listKubernetesNamespaces: vi.fn().mockResolvedValue({ namespaces: [], truncated: false }),
     listKubernetesWorkloads: vi.fn().mockResolvedValue({ workloads: [], truncated: false }),

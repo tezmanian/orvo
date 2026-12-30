@@ -12,6 +12,8 @@ import { PluginCatalogService } from './plugin-catalog.service.js';
 import { PluginSupervisorService } from './plugin-supervisor.service.js';
 import {
   ERROR_CODES,
+  dococdContextPattern,
+  dococdProjectPattern,
   type ExecutorInvokeParams,
   executorInvokeParamsSchema,
   hostPattern,
@@ -220,6 +222,53 @@ export function parseWireGuardPeerResource(
   return { ...base, publicKey };
 }
 
+/** Resource kind of one doco-cd Compose project; ids carry endpoint, Docker context and project. */
+export const DOCOCD_PROJECT_KIND = 'dococd.project';
+
+/**
+ * `<endpoint>:<context>:<project>`; none of the three parts has a colon, so the
+ * split is unambiguous. Anything that does not match the executor's patterns
+ * is rejected, so the broker never forwards a value the executor would refuse.
+ */
+export function parseDococdProjectResource(
+  id: string,
+): { endpoint: string; context: string; project: string } | undefined {
+  const parts = id.split(':');
+  if (parts.length !== 3) return undefined;
+  const [endpoint, context, project] = parts as [string, string, string];
+  if (!hostPattern.test(endpoint) || !dococdContextPattern.test(context)) return undefined;
+  if (!dococdProjectPattern.test(project)) return undefined;
+  return { endpoint, context, project };
+}
+
+/** Argument shape of one doco-cd action: which fields must and which may be present. */
+const DOCOCD_ARGS: Record<string, { required: readonly string[]; optional: readonly string[] }> = {
+  'dococd.api.health': { required: [], optional: [] },
+  'dococd.run.list': { required: [], optional: ['limit', 'status', 'trigger'] },
+  'dococd.run.get': { required: ['id'], optional: [] },
+  'dococd.project.list': { required: ['context'], optional: [] },
+  'dococd.project.get': { required: ['name', 'context'], optional: [] },
+  'dococd.job.list': { required: [], optional: [] },
+  'dococd.syncwindow.list': { required: [], optional: [] },
+  'dococd.project.start': { required: ['name', 'context'], optional: ['timeout'] },
+  'dococd.project.stop': { required: ['name', 'context'], optional: ['timeout'] },
+  'dococd.project.restart': { required: ['name', 'context'], optional: ['timeout'] },
+  'dococd.project.recreate': { required: ['name', 'context'], optional: ['service', 'timeout'] },
+  'dococd.poll.trigger': { required: ['name'], optional: [] },
+  'dococd.job.run': {
+    required: ['name', 'context', 'stack'],
+    optional: ['wait', 'timeout'],
+  },
+};
+
+/** doco-cd actions that need a confirmation token. */
+const DOCOCD_DESTRUCTIVE_ACTIONS: ReadonlySet<string> = new Set([
+  'dococd.project.stop',
+  'dococd.project.restart',
+  'dococd.project.recreate',
+  'dococd.job.run',
+]);
+
 const WRITE_ACTIONS = new Set([
   'docker.container.start',
   'docker.container.stop',
@@ -233,6 +282,12 @@ const WRITE_ACTIONS = new Set([
   'k8s.workload.scale',
   'wireguard.peer.add',
   'wireguard.peer.remove',
+  'dococd.project.start',
+  'dococd.project.stop',
+  'dococd.project.restart',
+  'dococd.project.recreate',
+  'dococd.poll.trigger',
+  'dococd.job.run',
 ]);
 
 function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
@@ -258,6 +313,11 @@ function denied(message: keyof typeof BROKER_ERROR): RpcHandlerError {
  *   itself (resource id `<agent>:<iface>:<base64url key>`) and only confirmed; the
  *   add result (private key, config) goes to the caller unchanged and is never
  *   audited, logged or kept;
+ * - doco-cd: a `dococd.project` resource (`<endpoint>:<context>:<project>`) allows reads
+ *   only in its endpoint (`project.list` only for its context, `project.get`
+ *   only for the project itself) and project writes only on the project itself;
+ *   stop/restart/recreate and `job.run` (own context and stack) only if
+ *   confirmed, with the token fetched by the core like above;
  * - at most {@link MAX_EXECUTOR_CALLS_PER_INVOKE} calls, none after the deadline.
  *
  * The actor is always the user of the invoke. Denials and every write are
@@ -353,6 +413,7 @@ export class ExecutorBroker {
     ) {
       return this.wireguardRefusal(context, call);
     }
+    if (context.resourceKind === DOCOCD_PROJECT_KIND) return this.dococdRefusal(context, call);
     if (context.resourceKind === UNIFI_DEVICE_KIND) return this.unifiRefusal(context, call);
     if (context.resourceKind === PROXMOX_GUEST_KIND) return this.proxmoxRefusal(context, call);
     if (
@@ -454,6 +515,54 @@ export class ExecutorBroker {
       default:
         return 'out_of_scope';
     }
+  }
+
+  /**
+   * Scope of a `dococd.project` resource: reads only within its endpoint
+   * (`project.list` only for its Docker context, `project.get` only for the
+   * project itself), project writes only on the invoked project, `job.run` only
+   * for its context and stack. `poll.trigger` names a repository, not a
+   * project, so it is limited to the endpoint.
+   */
+  private dococdRefusal(context: InvokeContext, call: ExecutorInvokeParams): string | undefined {
+    const resource = parseDococdProjectResource(context.resourceId);
+    if (!resource) return 'resource_without_host';
+    if (!call.action.startsWith('dococd.')) return 'out_of_scope';
+    if (call.host !== resource.endpoint) return 'out_of_scope';
+    const shape = DOCOCD_ARGS[call.action];
+    if (!shape) return 'out_of_scope';
+    const args = call.args as Record<string, unknown>;
+    const present = Object.keys(args).filter((k) => args[k] !== undefined);
+    if (
+      shape.required.some((k) => !present.includes(k)) ||
+      present.some((k) => !shape.required.includes(k) && !shape.optional.includes(k))
+    ) {
+      return 'invalid_args';
+    }
+    const { name, context: dockerContext, stack, wait, timeout } = call.args;
+    switch (call.action) {
+      case 'dococd.project.list':
+        if (dockerContext !== resource.context) return 'out_of_scope';
+        break;
+      case 'dococd.project.get':
+      case 'dococd.project.start':
+      case 'dococd.project.stop':
+      case 'dococd.project.restart':
+      case 'dococd.project.recreate':
+        if (name !== resource.project || dockerContext !== resource.context) return 'out_of_scope';
+        break;
+      case 'dococd.job.run':
+        // timeout only has a meaning together with wait=true (the executor refuses it otherwise).
+        if (timeout !== undefined && wait !== true) return 'invalid_args';
+        if (dockerContext !== resource.context || stack !== resource.project) return 'out_of_scope';
+        break;
+      default:
+        break;
+    }
+    if (DOCOCD_DESTRUCTIVE_ACTIONS.has(call.action)) {
+      return context.destructive && context.confirmed ? undefined : 'confirmation_missing';
+    }
+    return undefined;
   }
 
   /** Scope of a `proxmox.guest` resource: its cluster, its own guest for writes. */
@@ -690,6 +799,64 @@ export class ExecutorBroker {
         );
         return await this.executor.removeWireGuardPeer(actor, call.host, iface, key, token);
       }
+      case 'dococd.api.health':
+        return await this.executor.getDococdHealth(actor, call.host);
+      case 'dococd.run.list': {
+        const { limit, status, trigger } = call.args;
+        return await this.executor.listDococdRuns(actor, call.host, { limit, status, trigger });
+      }
+      case 'dococd.run.get':
+        return await this.executor.getDococdRun(actor, call.host, id);
+      case 'dococd.project.list':
+        return await this.executor.listDococdProjects(actor, call.host, call.args.context);
+      case 'dococd.project.get':
+        return await this.executor.getDococdProject(
+          actor,
+          call.host,
+          call.args.name ?? '',
+          call.args.context,
+        );
+      case 'dococd.job.list':
+        return await this.executor.listDococdJobs(actor, call.host);
+      case 'dococd.syncwindow.list':
+        return await this.executor.listDococdSyncWindows(actor, call.host);
+      case 'dococd.project.start': {
+        const { name, context: dockerContext, timeout } = call.args;
+        return await this.executor.startDococdProject(actor, call.host, {
+          name,
+          context: dockerContext,
+          timeout,
+        });
+      }
+      case 'dococd.poll.trigger':
+        return await this.executor.triggerDococdPoll(actor, call.host, call.args.name ?? '');
+      case 'dococd.project.stop':
+      case 'dococd.project.restart':
+      case 'dococd.project.recreate':
+      case 'dococd.job.run': {
+        // The token is fetched here and goes straight to the executor, never to the plugin.
+        // Token request and action get the same params (the executor hashes them).
+        const { name, context: dockerContext, service, stack, wait, timeout } = call.args;
+        const params =
+          call.action === 'dococd.job.run'
+            ? { name, context: dockerContext, stack, wait, timeout }
+            : call.action === 'dococd.project.recreate'
+              ? { name, context: dockerContext, service, timeout }
+              : { name, context: dockerContext, timeout };
+        const { token } = await this.executor.requestDococdConfirmation(
+          actor,
+          call.action,
+          call.host,
+          params,
+        );
+        return await this.executor.runDococdDestructive(
+          actor,
+          call.action,
+          call.host,
+          params,
+          token,
+        );
+      }
       case 'proxmox.guest.shutdown':
       case 'proxmox.guest.reboot':
       case 'proxmox.guest.stop': {
@@ -755,7 +922,9 @@ export class ExecutorBroker {
         details: {
           executorAction: call.action,
           host: call.host,
-          ...(call.args.id !== undefined ? { containerId: call.args.id } : {}),
+          ...(call.args.id !== undefined && !call.action.startsWith('dococd.')
+            ? { containerId: call.args.id }
+            : {}),
           ...(call.args.site !== undefined ? { site: call.args.site } : {}),
           ...(call.args.mac !== undefined ? { mac: call.args.mac } : {}),
           ...(call.action.startsWith('proxmox.')
@@ -780,6 +949,16 @@ export class ExecutorBroker {
                 ...(call.args.interface !== undefined ? { interface: call.args.interface } : {}),
                 ...(call.args.publicKey !== undefined ? { publicKey: call.args.publicKey } : {}),
                 ...(call.args.allowedIps !== undefined ? { allowedIps: call.args.allowedIps } : {}),
+              }
+            : {}),
+          ...(call.action.startsWith('dococd.')
+            ? {
+                endpoint: call.host,
+                ...(call.args.id !== undefined ? { runId: call.args.id } : {}),
+                ...(call.args.name !== undefined ? { name: call.args.name } : {}),
+                ...(call.args.context !== undefined ? { context: call.args.context } : {}),
+                ...(call.args.service !== undefined ? { service: call.args.service } : {}),
+                ...(call.args.stack !== undefined ? { stack: call.args.stack } : {}),
               }
             : {}),
           ...(context

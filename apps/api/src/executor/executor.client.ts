@@ -607,6 +607,133 @@ export type WireGuardPeerList = z.infer<typeof wireguardPeerListSchema>;
 export type WireGuardPeerAdded = z.infer<typeof wireguardPeerAddedSchema>;
 export type WireGuardPeerRemoved = z.infer<typeof wireguardPeerRemovedSchema>;
 
+const dococdStr = z.string().optional();
+
+const dococdHealthSchema = z.object({ status: z.string() });
+const dococdRunSchema = z.object({
+  id: z.string(),
+  trigger: dococdStr,
+  status: z.string(),
+  repository: dococdStr,
+  target: dococdStr,
+  revision: dococdStr,
+  deployments: nullableList(z.object({ stack: dococdStr, context: dococdStr })),
+  createdAt: dococdStr,
+  startedAt: dococdStr,
+  finishedAt: dococdStr,
+  updatedAt: dococdStr,
+});
+const dococdRunListSchema = z.object({ runs: nullableList(dococdRunSchema) });
+const dococdProjectListSchema = z.object({
+  projects: nullableList(z.object({ name: z.string(), status: dococdStr })),
+});
+const dococdProjectDetailSchema = z.object({
+  name: z.string(),
+  containers: nullableList(
+    z.object({
+      name: z.string(),
+      service: dococdStr,
+      image: dococdStr,
+      state: dococdStr,
+      status: dococdStr,
+      health: dococdStr,
+      exitCode: z.number().int().optional(),
+    }),
+  ),
+});
+const dococdJobListSchema = z.object({
+  jobs: nullableList(
+    z.object({
+      name: z.string(),
+      context: dococdStr,
+      stack: dococdStr,
+      schedule: dococdStr,
+      status: dococdStr,
+      repository: dococdStr,
+      enabled: z.boolean().optional(),
+      lastRunAt: dococdStr,
+      nextRunAt: dococdStr,
+    }),
+  ),
+});
+const dococdSyncWindowListSchema = z.object({
+  time: dococdStr,
+  syncWindows: nullableList(
+    z.object({
+      name: z.string(),
+      kind: dococdStr,
+      schedule: dococdStr,
+      duration: dococdStr,
+      timezone: dococdStr,
+      manualSync: z.boolean().optional(),
+      active: z.boolean().optional(),
+      activeSince: dococdStr,
+      activeUntil: dococdStr,
+      nextStart: dococdStr,
+    }),
+  ),
+});
+const dococdWriteResultSchema = z.object({
+  status: z.string(),
+  name: dococdStr,
+  context: dococdStr,
+  service: dococdStr,
+  repository: dococdStr,
+  jobId: dococdStr,
+});
+
+export type DococdHealth = z.infer<typeof dococdHealthSchema>;
+export type DococdRunList = z.infer<typeof dococdRunListSchema>;
+export type DococdRun = z.infer<typeof dococdRunSchema>;
+export type DococdProjectList = z.infer<typeof dococdProjectListSchema>;
+export type DococdProjectDetail = z.infer<typeof dococdProjectDetailSchema>;
+export type DococdJobList = z.infer<typeof dococdJobListSchema>;
+export type DococdSyncWindowList = z.infer<typeof dococdSyncWindowListSchema>;
+export type DococdWriteResult = z.infer<typeof dococdWriteResultSchema>;
+
+/** doco-cd actions that need a confirmation token. */
+export type DococdDestructiveAction =
+  'dococd.project.stop' | 'dococd.project.restart' | 'dococd.project.recreate' | 'dococd.job.run';
+
+/** Optional parameters of the doco-cd actions; unset fields are never sent. */
+export interface DococdParams {
+  id?: string | undefined;
+  name?: string | undefined;
+  context?: string | undefined;
+  service?: string | undefined;
+  stack?: string | undefined;
+  wait?: boolean | undefined;
+  timeout?: number | undefined;
+  limit?: number | undefined;
+  status?: string | undefined;
+  trigger?: string | undefined;
+}
+
+/** doco-cd's default write timeout in seconds (executor: defaultWriteTimeoutSeconds). */
+const DOCOCD_DEFAULT_WRITE_TIMEOUT_SECONDS = 30;
+/** Reserve on top of the doco-cd timeout so the executor's own timeout answer arrives first. */
+const DOCOCD_WRITE_RESERVE_MS = 15_000;
+
+/**
+ * The params of a doco-cd action, with unset optional fields left out. Token
+ * request and action both go through this, so the executor hashes identical
+ * params (ADR 0009).
+ */
+function dococdActionParams(
+  params: DococdParams,
+): Record<string, string | number | boolean> | undefined {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined) out[key] = value as string | number | boolean;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function checkedDococdEndpoint(endpoint: string): string {
+  if (!hostPattern.test(endpoint)) throw new ExecutorActionError('invalid_params');
+  return endpoint;
+}
+
 function checkedAgentId(agentId: string): string {
   if (!hostPattern.test(agentId)) throw new ExecutorActionError('invalid_params');
   return agentId;
@@ -1413,6 +1540,150 @@ export class ExecutorClient implements OnModuleDestroy {
       confirmationToken,
     );
     return parseResult(wireguardPeerRemovedSchema, result);
+  }
+
+  /** doco-cd read actions. The target is the endpoint name from the executor's dococd.json. */
+  async getDococdHealth(actor: ExecutorActor, endpoint: string): Promise<DococdHealth> {
+    return parseResult(
+      dococdHealthSchema,
+      await this.dococdRead(actor, 'dococd.api.health', endpoint),
+    );
+  }
+
+  async listDococdRuns(
+    actor: ExecutorActor,
+    endpoint: string,
+    query: Pick<DococdParams, 'limit' | 'status' | 'trigger'> = {},
+  ): Promise<DococdRunList> {
+    const result = await this.dococdRead(actor, 'dococd.run.list', endpoint, query);
+    return parseResult(dococdRunListSchema, result);
+  }
+
+  async getDococdRun(actor: ExecutorActor, endpoint: string, id: string): Promise<DococdRun> {
+    return parseResult(
+      dococdRunSchema,
+      await this.dococdRead(actor, 'dococd.run.get', endpoint, { id }),
+    );
+  }
+
+  async listDococdProjects(
+    actor: ExecutorActor,
+    endpoint: string,
+    context?: string,
+  ): Promise<DococdProjectList> {
+    const result = await this.dococdRead(actor, 'dococd.project.list', endpoint, { context });
+    return parseResult(dococdProjectListSchema, result);
+  }
+
+  async getDococdProject(
+    actor: ExecutorActor,
+    endpoint: string,
+    name: string,
+    context?: string,
+  ): Promise<DococdProjectDetail> {
+    const result = await this.dococdRead(actor, 'dococd.project.get', endpoint, { name, context });
+    return parseResult(dococdProjectDetailSchema, result);
+  }
+
+  async listDococdJobs(actor: ExecutorActor, endpoint: string): Promise<DococdJobList> {
+    return parseResult(
+      dococdJobListSchema,
+      await this.dococdRead(actor, 'dococd.job.list', endpoint),
+    );
+  }
+
+  async listDococdSyncWindows(
+    actor: ExecutorActor,
+    endpoint: string,
+  ): Promise<DococdSyncWindowList> {
+    const result = await this.dococdRead(actor, 'dococd.syncwindow.list', endpoint);
+    return parseResult(dococdSyncWindowListSchema, result);
+  }
+
+  /** `dococd.project.start`: a write, but not destructive (no token). */
+  async startDococdProject(
+    actor: ExecutorActor,
+    endpoint: string,
+    params: Pick<DococdParams, 'name' | 'context' | 'timeout'>,
+  ): Promise<DococdWriteResult> {
+    return await this.dococdWrite(actor, 'dococd.project.start', endpoint, params);
+  }
+
+  /** `dococd.poll.trigger`: a write, but not destructive (no token). */
+  async triggerDococdPoll(
+    actor: ExecutorActor,
+    endpoint: string,
+    name: string,
+  ): Promise<DococdWriteResult> {
+    return await this.dococdWrite(actor, 'dococd.poll.trigger', endpoint, { name });
+  }
+
+  /**
+   * Requests a one-time confirmation token for a destructive doco-cd action.
+   * The params are exactly those of the action, so the executor's params digest
+   * matches.
+   */
+  async requestDococdConfirmation(
+    actor: ExecutorActor,
+    action: DococdDestructiveAction,
+    endpoint: string,
+    params: DococdParams,
+  ): Promise<DockerConfirmation> {
+    const body = dococdActionParams(params);
+    const reply = await this.postJson('/confirmations', {
+      user: actor.id,
+      role: actor.role,
+      action,
+      target: checkedDococdEndpoint(endpoint),
+      ...(body ? { params: body } : {}),
+    });
+    return parseResult(dockerConfirmationSchema, reply);
+  }
+
+  /** Runs a destructive doco-cd action with the token the core fetched itself. */
+  async runDococdDestructive(
+    actor: ExecutorActor,
+    action: DococdDestructiveAction,
+    endpoint: string,
+    params: DococdParams,
+    confirmationToken: string,
+  ): Promise<DococdWriteResult> {
+    if (!confirmationToken) throw new ExecutorActionError('invalid_params');
+    return await this.dococdWrite(actor, action, endpoint, params, confirmationToken);
+  }
+
+  private async dococdRead(
+    actor: ExecutorActor,
+    action: string,
+    endpoint: string,
+    params: DococdParams = {},
+  ): Promise<unknown> {
+    return await this.runAction(
+      actor,
+      action,
+      checkedDococdEndpoint(endpoint),
+      dococdActionParams(params),
+    );
+  }
+
+  private async dococdWrite(
+    actor: ExecutorActor,
+    action: string,
+    endpoint: string,
+    params: DococdParams,
+    confirmationToken?: string,
+  ): Promise<DococdWriteResult> {
+    const seconds = params.timeout ?? DOCOCD_DEFAULT_WRITE_TIMEOUT_SECONDS;
+    const result = await this.runAction(
+      actor,
+      action,
+      checkedDococdEndpoint(endpoint),
+      dococdActionParams(params),
+      confirmationToken,
+      undefined,
+      seconds * 1000 + DOCOCD_WRITE_RESERVE_MS,
+    );
+    return parseResult(dococdWriteResultSchema, result);
   }
 
   /** Lists entry metadata (never secrets). */

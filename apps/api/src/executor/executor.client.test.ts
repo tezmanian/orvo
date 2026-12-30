@@ -301,6 +301,19 @@ describe('ExecutorClient', () => {
             'addWireGuardPeer',
             'requestWireGuardPeerRemoveConfirmation',
             'removeWireGuardPeer',
+            'getDococdHealth',
+            'listDococdRuns',
+            'getDococdRun',
+            'listDococdProjects',
+            'getDococdProject',
+            'listDococdJobs',
+            'listDococdSyncWindows',
+            'startDococdProject',
+            'triggerDococdPoll',
+            'requestDococdConfirmation',
+            'runDococdDestructive',
+            'dococdRead',
+            'dococdWrite',
           ].includes(m),
       ),
     ).toEqual([]);
@@ -1809,6 +1822,179 @@ describe('ExecutorClient wireguard actions', () => {
     await expect(client.removeWireGuardPeer(actor, AGENT, 'wg0', KEY, '')).rejects.toMatchObject(
       invalid,
     );
+    expect(seen).toEqual([]);
+  });
+});
+
+describe('ExecutorClient doco-cd actions', () => {
+  const actor = { id: 'user-5', role: 'operator' };
+  const TOKEN = 'TOKEN-dococd-55aa';
+
+  it('reads with exact params, omits unset optionals and strips unknown fields', async () => {
+    const { client, seen } = await start(({ body }) => {
+      const result =
+        body.action === 'dococd.api.health'
+          ? { status: 'ok', extra: 1 }
+          : body.action === 'dococd.run.list'
+            ? { runs: [{ id: 'r1', status: 'failed', deployments: null, secret: 'x' }] }
+            : body.action === 'dococd.run.get'
+              ? { id: 'r1', status: 'running', deployments: [{ stack: 'web', context: 'main' }] }
+              : body.action === 'dococd.project.list'
+                ? { projects: [{ name: 'web', status: 'running(1)' }] }
+                : body.action === 'dococd.project.get'
+                  ? { name: 'web', containers: [{ name: 'web-1', service: 'app', exitCode: 0 }] }
+                  : body.action === 'dococd.job.list'
+                    ? { jobs: [{ name: 'nightly', enabled: true }] }
+                    : {
+                        time: 'now',
+                        syncWindows: [{ name: 'w', manualSync: true, active: false }],
+                      };
+      return { status: 200, body: { result } };
+    });
+    expect(await client.getDococdHealth(actor, 'doco')).toEqual({ status: 'ok' });
+    expect(await client.listDococdRuns(actor, 'doco')).toEqual({
+      runs: [{ id: 'r1', status: 'failed', deployments: [] }],
+    });
+    await client.listDococdRuns(actor, 'doco', { limit: 5, status: 'failed', trigger: 'poll' });
+    expect((await client.getDococdRun(actor, 'doco', 'r1')).deployments).toHaveLength(1);
+    expect((await client.listDococdProjects(actor, 'doco')).projects[0]?.name).toBe('web');
+    await client.listDococdProjects(actor, 'doco', 'main');
+    expect((await client.getDococdProject(actor, 'doco', 'web', 'main')).containers).toHaveLength(
+      1,
+    );
+    expect((await client.listDococdJobs(actor, 'doco')).jobs[0]?.enabled).toBe(true);
+    expect((await client.listDococdSyncWindows(actor, 'doco')).syncWindows).toHaveLength(1);
+    expect(seen.map((r) => r.body)).toEqual([
+      { user: 'user-5', role: 'operator', action: 'dococd.api.health', target: 'doco' },
+      { user: 'user-5', role: 'operator', action: 'dococd.run.list', target: 'doco' },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'dococd.run.list',
+        target: 'doco',
+        params: { limit: 5, status: 'failed', trigger: 'poll' },
+      },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'dococd.run.get',
+        target: 'doco',
+        params: { id: 'r1' },
+      },
+      { user: 'user-5', role: 'operator', action: 'dococd.project.list', target: 'doco' },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'dococd.project.list',
+        target: 'doco',
+        params: { context: 'main' },
+      },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'dococd.project.get',
+        target: 'doco',
+        params: { name: 'web', context: 'main' },
+      },
+      { user: 'user-5', role: 'operator', action: 'dococd.job.list', target: 'doco' },
+      { user: 'user-5', role: 'operator', action: 'dococd.syncwindow.list', target: 'doco' },
+    ]);
+  });
+
+  it('maps a malformed answer to upstream_error and an executor error to its code', async () => {
+    const { client } = await start(({ body }) =>
+      body.action === 'dococd.job.list'
+        ? { status: 200, body: { result: { jobs: [{ enabled: true }] } } }
+        : { status: 403, body: { error: { code: 'forbidden' } } },
+    );
+    await expect(client.listDococdJobs(actor, 'doco')).rejects.toMatchObject({
+      code: 'upstream_error',
+    });
+    await expect(client.getDococdHealth(actor, 'doco')).rejects.toMatchObject({
+      code: 'forbidden',
+    });
+  });
+
+  it('requests the token and acts with identical params, optionals omitted', async () => {
+    const { client, seen } = await start(({ path }) =>
+      path === 'POST /confirmations'
+        ? { status: 200, body: { token: TOKEN, expiresAt: 'later' } }
+        : { status: 200, body: { result: { status: 'done', name: 'web', jobId: 'j1' } } },
+    );
+    for (const [action, params] of [
+      ['dococd.project.stop', { name: 'web', context: 'main', timeout: 10 }],
+      ['dococd.project.recreate', { name: 'web', context: 'main', service: 'app' }],
+      [
+        'dococd.job.run',
+        { name: 'nightly', context: 'main', stack: 'web', wait: true, timeout: 5 },
+      ],
+      ['dococd.project.restart', { name: 'web' }],
+    ] as const) {
+      const { token } = await client.requestDococdConfirmation(actor, action, 'doco', params);
+      const result = await client.runDococdDestructive(actor, action, 'doco', params, token);
+      expect(result).toEqual({ status: 'done', name: 'web', jobId: 'j1' });
+      const [confirmation, run] = seen.slice(-2);
+      expect(confirmation?.body).toEqual({
+        user: 'user-5',
+        role: 'operator',
+        action,
+        target: 'doco',
+        params,
+      });
+      expect(run?.body).toEqual({
+        user: 'user-5',
+        role: 'operator',
+        action,
+        target: 'doco',
+        params,
+        confirmationToken: TOKEN,
+      });
+    }
+  });
+
+  it('start and poll.trigger send no token; undefined fields are not sent', async () => {
+    const { client, seen } = await start(() => ({
+      status: 200,
+      body: { result: { status: 'accepted', repository: 'org/repo' } },
+    }));
+    await client.startDococdProject(actor, 'doco', {
+      name: 'web',
+      context: undefined,
+      timeout: undefined,
+    });
+    expect(await client.triggerDococdPoll(actor, 'doco', 'org/repo')).toEqual({
+      status: 'accepted',
+      repository: 'org/repo',
+    });
+    expect(seen.map((r) => r.body)).toEqual([
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'dococd.project.start',
+        target: 'doco',
+        params: { name: 'web' },
+      },
+      {
+        user: 'user-5',
+        role: 'operator',
+        action: 'dococd.poll.trigger',
+        target: 'doco',
+        params: { name: 'org/repo' },
+      },
+    ]);
+  });
+
+  it('rejects a missing token and a bad endpoint before anything is sent', async () => {
+    const { client, seen } = await start(() => ({ status: 200, body: {} }));
+    await expect(
+      client.runDococdDestructive(actor, 'dococd.project.stop', 'doco', { name: 'web' }, ''),
+    ).rejects.toMatchObject({ code: 'invalid_params' });
+    await expect(client.getDococdHealth(actor, '../x')).rejects.toMatchObject({
+      code: 'invalid_params',
+    });
+    await expect(
+      client.requestDococdConfirmation(actor, 'dococd.project.stop', 'a b', { name: 'web' }),
+    ).rejects.toMatchObject({ code: 'invalid_params' });
     expect(seen).toEqual([]);
   });
 });
