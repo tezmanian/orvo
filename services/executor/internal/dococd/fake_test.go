@@ -4,10 +4,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -60,16 +62,18 @@ func fixture(t *testing.T, name string) []byte {
 }
 
 // fakeDoco is a TLS doco-cd API. It checks the x-api-key header, only serves
-// GET for known paths and records every request.
+// GET for known paths and the six POST routes and records every request.
 type fakeDoco struct {
 	srv *httptest.Server
 
-	mu       sync.Mutex
-	requests []string // "METHOD URI"
-	keys     []string
-	override http.HandlerFunc
-	fixtures map[string][]byte
-	t        *testing.T
+	mu           sync.Mutex
+	requests     []string // "METHOD URI"
+	keys         []string
+	override     http.HandlerFunc
+	fixtures     map[string][]byte
+	bodies       []string // POST bodies
+	contentTypes []string
+	t            *testing.T
 }
 
 func newFakeDoco(t *testing.T) *fakeDoco {
@@ -98,6 +102,10 @@ func (f *fakeDoco) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if r.Method == http.MethodPost {
+		f.servePost(w, r)
+		return
+	}
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -116,6 +124,43 @@ func (f *fakeDoco) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = w.Write(body)
+}
+
+// servePost answers the six write routes. It checks the key like GET does
+// and records the body and Content-Type for the tests.
+func (f *fakeDoco) servePost(w http.ResponseWriter, r *http.Request) {
+	data, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	f.mu.Lock()
+	f.bodies = append(f.bodies, string(data))
+	f.contentTypes = append(f.contentTypes, r.Header.Get("Content-Type"))
+	f.mu.Unlock()
+	if r.Header.Get("x-api-key") != testSecret {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"bad key upstream-detail"}`))
+		return
+	}
+	p := r.URL.Path
+	switch {
+	case p == "/v1/api/poll/run", strings.HasPrefix(p, "/v1/api/job/") && strings.HasSuffix(p, "/run"):
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = w.Write([]byte(`{"content":"accepted","job_id":"` + runID1 + `"}`))
+	case strings.HasPrefix(p, "/v1/api/project/"):
+		_, _ = w.Write([]byte(`{"content":"ok","job_id":"` + runID2 + `"}`))
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+func (f *fakeDoco) postBodies() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.bodies...)
+}
+
+func (f *fakeDoco) postContentTypes() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.contentTypes...)
 }
 
 func (f *fakeDoco) setHandler(h http.HandlerFunc) {

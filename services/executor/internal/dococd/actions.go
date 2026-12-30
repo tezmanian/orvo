@@ -20,7 +20,20 @@ const (
 	ActionSyncWindowList = "dococd.syncwindow.list"
 )
 
-// Register builds a client per endpoint and registers the read-only doco-cd
+// Write action names (operator). start and poll.trigger are not destructive;
+// stop, restart, recreate and job.run are destructive and need a confirmation
+// token bound to endpoint, context, project, service and the other params.
+// Every call writes an audit entry in the dispatcher.
+const (
+	ActionProjectStart    = "dococd.project.start"
+	ActionProjectStop     = "dococd.project.stop"
+	ActionProjectRestart  = "dococd.project.restart"
+	ActionProjectRecreate = "dococd.project.recreate"
+	ActionPollTrigger     = "dococd.poll.trigger"
+	ActionJobRun          = "dococd.job.run"
+)
+
+// Register builds a client per endpoint and registers the doco-cd read and write
 // actions. An endpoint whose vault entry is missing or malformed is an error.
 func Register(reg *action.Registry, endpoints []Endpoint, secrets SecretSource) error {
 	clients := make(map[string]*Client, len(endpoints))
@@ -57,6 +70,38 @@ func registerClients(reg *action.Registry, clients map[string]*Client) error {
 					return nil, err
 				}
 				return fn(ctx, c)
+			},
+		}
+	}
+	// projectSpec builds a project write action. destructive actions need a
+	// confirmation token; the service parameter exists only when withService.
+	projectSpec := func(name string, destructive, withService bool, fn func(context.Context, *Client, string, string, string, int) (any, error)) action.Spec {
+		schema := action.Schema{
+			{Name: "name", Type: action.String, Required: true, MinLen: 1, MaxLen: 100, Pattern: projectNameRE},
+			contextField(),
+		}
+		keys := []string{"name", "context"}
+		if withService {
+			schema = append(schema, action.Field{Name: "service", Type: action.String, MinLen: 1, MaxLen: 63, Pattern: serviceNameRE})
+			keys = append(keys, "service")
+		}
+		schema = append(schema, timeoutField())
+		return action.Spec{
+			Name:        name,
+			MinRole:     action.RoleOperator,
+			Destructive: destructive,
+			Schema:      schema,
+			AuditKeys:   keys,
+			Handler: func(ctx context.Context, call action.Call) (any, error) {
+				c, err := lookup(call)
+				if err != nil {
+					return nil, err
+				}
+				n, dc, svc := call.Params.String("name"), call.Params.String("context"), call.Params.String("service")
+				action.AddAuditDetail(ctx, "name", n)
+				action.AddAuditDetail(ctx, "context", dc)
+				action.AddAuditDetail(ctx, "service", svc)
+				return fn(ctx, c, n, dc, svc, int(call.Params.Int("timeout")))
 			},
 		}
 	}
@@ -142,6 +187,66 @@ func registerClients(reg *action.Registry, clients map[string]*Client) error {
 		},
 		simple(ActionJobList, func(ctx context.Context, c *Client) (any, error) { return c.ListJobs(ctx) }),
 		simple(ActionSyncWindowList, func(ctx context.Context, c *Client) (any, error) { return c.ListSyncWindows(ctx) }),
+		projectSpec(ActionProjectStart, false, false, func(ctx context.Context, c *Client, name, dc, _ string, secs int) (any, error) {
+			return c.StartProject(ctx, name, dc, secs)
+		}),
+		projectSpec(ActionProjectStop, true, false, func(ctx context.Context, c *Client, name, dc, _ string, secs int) (any, error) {
+			return c.StopProject(ctx, name, dc, secs)
+		}),
+		projectSpec(ActionProjectRestart, true, false, func(ctx context.Context, c *Client, name, dc, _ string, secs int) (any, error) {
+			return c.RestartProject(ctx, name, dc, secs)
+		}),
+		projectSpec(ActionProjectRecreate, true, true, func(ctx context.Context, c *Client, name, dc, service string, secs int) (any, error) {
+			return c.RecreateProject(ctx, name, dc, service, secs)
+		}),
+		{
+			Name:    ActionPollTrigger,
+			MinRole: action.RoleOperator,
+			Schema: action.Schema{
+				{Name: "name", Type: action.String, Required: true, MinLen: 1, MaxLen: 200, Pattern: repositoryRE},
+			},
+			AuditKeys: []string{"name"},
+			Handler: func(ctx context.Context, call action.Call) (any, error) {
+				c, err := lookup(call)
+				if err != nil {
+					return nil, err
+				}
+				name := call.Params.String("name")
+				action.AddAuditDetail(ctx, "name", name)
+				return c.TriggerPoll(ctx, name)
+			},
+		},
+		{
+			Name:        ActionJobRun,
+			MinRole:     action.RoleOperator,
+			Destructive: true,
+			Schema: action.Schema{
+				{Name: "name", Type: action.String, Required: true, MinLen: 1, MaxLen: 100, Pattern: jobNameRE},
+				contextField(),
+				{Name: "stack", Type: action.String, MinLen: 1, MaxLen: 100, Pattern: projectNameRE},
+				{Name: "wait", Type: action.Bool},
+				timeoutField(),
+			},
+			AuditKeys: []string{"name", "context", "stack", "wait"},
+			Handler: func(ctx context.Context, call action.Call) (any, error) {
+				c, err := lookup(call)
+				if err != nil {
+					return nil, err
+				}
+				req := JobRunRequest{
+					Name:           call.Params.String("name"),
+					Context:        call.Params.String("context"),
+					Stack:          call.Params.String("stack"),
+					Wait:           call.Params.Bool("wait"),
+					TimeoutSeconds: int(call.Params.Int("timeout")),
+				}
+				action.AddAuditDetail(ctx, "name", req.Name)
+				action.AddAuditDetail(ctx, "context", req.Context)
+				action.AddAuditDetail(ctx, "stack", req.Stack)
+				action.AddAuditDetail(ctx, "wait", strconv.FormatBool(req.Wait))
+				return c.RunJob(ctx, req)
+			},
+		},
 	}
 	for _, s := range specs {
 		if err := reg.Register(s); err != nil {
@@ -149,4 +254,10 @@ func registerClients(reg *action.Registry, clients map[string]*Client) error {
 		}
 	}
 	return nil
+}
+
+// timeoutField is the timeout parameter of the write actions (seconds, 1..120;
+// the default applies when it is absent).
+func timeoutField() action.Field {
+	return action.Field{Name: "timeout", Type: action.Int, Min: 1, Max: maxWriteTimeoutSeconds}
 }

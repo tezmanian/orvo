@@ -413,8 +413,8 @@ func TestAllowlistIsPinned(t *testing.T) {
 	var got []string
 	for _, r := range allowedRoutes {
 		got = append(got, r.method+" "+r.path)
-		if r.method != http.MethodGet {
-			t.Errorf("non-GET route %s %s", r.method, r.path)
+		if r.method != http.MethodGet && r.method != http.MethodPost {
+			t.Errorf("route with method %s %s", r.method, r.path)
 		}
 	}
 	sort.Strings(got)
@@ -426,9 +426,20 @@ func TestAllowlistIsPinned(t *testing.T) {
 		"GET /v1/api/runs",
 		"GET /v1/api/sync-windows",
 		"GET /v1/health",
+		"POST /v1/api/job/{job}/run",
+		"POST /v1/api/poll/run",
+		"POST /v1/api/project/{name}/recreate",
+		"POST /v1/api/project/{name}/restart",
+		"POST /v1/api/project/{name}/start",
+		"POST /v1/api/project/{name}/stop",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("allowlist changed:\n got %v\nwant %v", got, want)
+	}
+	for _, r := range allowedRoutes {
+		if strings.Contains(r.path, "compact") || strings.Contains(r.path, "stack") || strings.Contains(r.path, "mcp") {
+			t.Errorf("forbidden route %s", r.path)
+		}
 	}
 }
 

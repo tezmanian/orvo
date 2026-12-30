@@ -95,16 +95,23 @@ These rules apply to every feature and every plugin:
   actions (`viewer`): `proxmox.cluster.status`, `proxmox.node.list`,
   `proxmox.guest.list` (VMs and LXC merged) and `proxmox.guest.status`
   (ARCHITECTURE.md, "Proxmox integration").
-- **doco-cd read access.** The executor reads doco-cd (GitOps for Docker
-  Compose) through its REST API with an API key from the vault
-  (`dococd.apikey`), over TLS with a CA or a pinned SHA-256 fingerprint (plain
-  http only for loopback IPs). Seven read-only actions (`viewer`):
-  `dococd.api.health`, `dococd.run.list`, `dococd.run.get`, `dococd.project.list`,
-  `dococd.project.get`, `dococd.job.list` and `dococd.syncwindow.list`. Docker
+- **doco-cd access.** The executor reads and controls doco-cd (GitOps for
+  Docker Compose) through its REST API with an API key from the vault
+  (`dococd.apikey`; the key needs the doco-cd role `write` for the write
+  actions), over TLS with a CA or a pinned SHA-256 fingerprint (plain http only
+  for loopback IPs). Seven read-only actions (`viewer`): `dococd.api.health`,
+  `dococd.run.list`, `dococd.run.get`, `dococd.project.list`,
+  `dococd.project.get`, `dococd.job.list` and `dococd.syncwindow.list`. Six
+  write actions (`operator`, audited): `dococd.project.start` and
+  `dococd.poll.trigger` (not destructive; poll only for repositories listed in
+  the endpoint's `pollRepositories`, by name) and `dococd.project.stop`,
+  `.restart`, `.recreate` and `dococd.job.run` (destructive, parameter-bound
+  confirmation; job.run only for jobs `dococd.job.list` returns). Docker
   contexts must be on a per-endpoint allowlist. An optional repository list
   hides runs and jobs of other repositories; project actions are then refused,
-  because doco-cd projects have no repository. No deletes, no storage
-  compaction (ARCHITECTURE.md, "doco-cd integration").
+  because doco-cd projects have no repository. No project or stack deletes, no
+  storage compaction, no Swarm stack actions (ARCHITECTURE.md, "doco-cd
+  integration").
 - **Proxmox power actions.** `proxmox.guest.start` (`operator`) and
   `proxmox.guest.shutdown`, `.reboot`, `.stop` (`operator`, destructive,
   parameter-bound confirmation) for VMs and LXC. The executor waits for the

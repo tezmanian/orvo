@@ -1012,8 +1012,8 @@ confirmation token; the broker fetches the token.
 
 `services/executor/internal/dococd` talks to the doco-cd REST API
 (`/v1/api`, header `x-api-key`) with the standard library only. Orvo never
-talks to the Docker socket for this; doco-cd is the only counterpart. This part
-offers read actions only; write actions, broker and plugin follow separately.
+talks to the Docker socket for this; doco-cd is the only counterpart. The
+executor offers read and write actions; broker and plugin follow separately.
 
 - **Configuration** `dococd.json` in the data directory (override
   `ORVO_EXECUTOR_DOCOCD_CONFIG`; mode `0600`, size limit, unknown fields and
@@ -1024,8 +1024,14 @@ offers read actions only; write actions, broker and plugin follow separately.
   forbidden for http), `timeoutSeconds`, `dockerContexts` (allowlist of Docker
   contexts an action may name) and `repositories` (runs and jobs of other
   repositories are hidden; all when empty). doco-cd projects carry no
-  repository, so with a repository list the project actions fail closed with
-  `forbidden`.
+  repository, so with a repository list the project actions (read and write)
+  fail closed with `forbidden`. `pollRepositories` is a separate list of
+  `{name, url, reference?}` (strict schema; `url` is `https://` or `ssh://`
+  without userinfo, query or fragment; `reference` a plain branch or tag name)
+  that only `dococd.poll.trigger` uses. It does not reuse `repositories`,
+  because that would make the project actions fail closed. An endpoint that
+  needs both a repository filter and project writes needs two entries for the
+  same instance.
 - **Transport.** https verifies against the configured CA, or pins the SHA-256
   of the leaf certificate (`InsecureSkipVerify` only together with a
   fail-closed `VerifyConnection`, constant-time comparison, no certificate is an
@@ -1035,17 +1041,22 @@ offers read actions only; write actions, broker and plugin follow separately.
   (4 MiB, larger is an error). The API key is read from the vault for every
   request and never appears in logs, errors, reasons or audit details; the
   `url.Error` text is never copied.
-- **Allowlist.** The client has one request function, GET only, with a fixed
-  set of routes (pinned in `TestAllowlistIsPinned`): `/v1/health`,
-  `/v1/api/runs`, `/v1/api/run/{jobID}`, `/v1/api/projects`,
-  `/v1/api/project/{projectName}`, `/v1/api/jobs`, `/v1/api/sync-windows`. Path
-  values are validated by regular expression before `url.PathEscape`.
+- **Allowlist.** The client has two senders, `get` and `post`, over one private
+  request function, and a fixed set of (method, path) routes (pinned in
+  `TestAllowlistIsPinned`). GET: `/v1/health`, `/v1/api/runs`,
+  `/v1/api/run/{jobID}`, `/v1/api/projects`, `/v1/api/project/{projectName}`,
+  `/v1/api/jobs`, `/v1/api/sync-windows`. POST, exactly six:
+  `/v1/api/project/{projectName}/start|stop|restart|recreate`,
+  `/v1/api/poll/run` and `/v1/api/job/{jobName}/run`. There is no DELETE route
+  and no generic request method. Path values are validated by regular
+  expression before `url.PathEscape`. Only the poll call has a body (limit
+  8 KiB, `Content-Type: application/json`); nothing else sends one.
 - **Errors.** 401, 403 and 409 become `upstream_error` with distinct fixed
   messages (key rejected, role too low, conflict), 404 `not_found`, 503
   `upstream_unavailable`, a timeout `upstream_timeout`, everything else
   `upstream_error`. The upstream body is never passed on. A doco-cd API key
   needs the role `read` (or higher) for these actions.
-- **Actions** (all `viewer`, not destructive, target = endpoint name):
+- **Read actions** (all `viewer`, not destructive, target = endpoint name):
   `dococd.api.health`; `dococd.run.list` (`limit` 1..200, default 50, `status` in
   accepted/running/succeeded/failed/skipped, `trigger` in
   webhook/poll/scheduled_job/mirror_compaction, the filters doco-cd offers);
@@ -1061,6 +1072,46 @@ offers read actions only; write actions, broker and plugin follow separately.
   run of a job. Timestamps are normalised to UTC RFC 3339, lists are sorted and
   capped. A run answer with another job id, or containers of another project,
   is an `upstream_error`.
+- **Write actions** (role `operator`, target = endpoint name, each audited by
+  the dispatcher with action, target, `destructive` and the declared details;
+  parameter values beyond those details and the API key are never logged). The
+  doco-cd API key needs the role `write` for them.
+  - `dococd.project.start` (`name`, `context`, `timeout`): not destructive.
+  - `dococd.project.stop`, `.restart`, `.recreate` (`name`, `context`,
+    `timeout`; recreate also `service`): destructive. The confirmation token
+    belongs to the dispatcher and is bound to user, action, endpoint and the
+    digest of all parameters, so a change of endpoint, context, project or
+    service invalidates it. Tokens are single use, expire after 60 s and live
+    in memory only.
+  - `dococd.poll.trigger` (`name`): not destructive but audited. `name` is a
+    repository name from the endpoint's `pollRepositories`; unlisted names, an
+    empty list and URL-like input are refused without a request. The request
+    body is built from the configuration only:
+    `[{"url": ..., "reference": ..., "run_once": true}]` with query
+    `wait=false`; a caller cannot add `deployments`, a `target` or anything
+    else.
+  - `dococd.job.run` (`name`, `context`, `stack`, `wait`, `timeout`):
+    destructive. The job must be returned by `dococd.job.list` (including the
+    repository filter) with matching name, context and stack; otherwise the
+    answer is `not_found` and nothing is posted. An ambiguous name needs
+    `context` and `stack`. doco-cd has the final say if the job changed between
+    listing and run (404 and 409 map to fixed errors).
+  - **Timing.** Project calls are synchronous in doco-cd: `timeout` (seconds,
+    1..120, default 30) is passed on as the doco-cd `timeout`, and the HTTP
+    timeout is `timeout` plus a fixed 10 s reserve, so doco-cd's own timeout
+    answer (408/504, `upstream_timeout`) arrives first. The longest call is
+    therefore 130 s; a broker or plugin client must wait longer than that for
+    project actions and `job.run` with `wait=true`. `job.run` with
+    `wait=false` (the default; `timeout` is then not allowed) returns
+    doco-cd's 202 with the job id and polls `GET /v1/api/run/{jobID}` every
+    1 s for at most 20 s. A finished run returns its final status
+    (`succeeded`, `failed`, `skipped`); when the deadline passes the result is
+    `running` or `accepted`, not an error. A failing poll does not fail the
+    call (the job was started); only the caller's context ending does.
+    `job.run` with `wait=true` sends `wait=true` and uses the same
+    `timeout` plus reserve as HTTP timeout.
+  - A project write on an endpoint with a `repositories` list is refused, as
+    the read actions are.
 - **Not offered:** deleting projects or stacks, `storage/compact`, Swarm stack
   actions, the MCP server and profiling endpoints.
 - **Source.** Paths, filters and field names were checked against the doco-cd

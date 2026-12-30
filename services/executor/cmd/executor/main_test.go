@@ -342,8 +342,8 @@ func TestRegisterDococd(t *testing.T) {
 		t.Error("wrong credential type accepted")
 	}
 
-	// Valid entry: the seven actions are registered; an unreachable doco-cd
-	// is not a start-up error.
+	// Valid entry: the seven read and six write actions are registered; an
+	// unreachable doco-cd is not a start-up error.
 	meta, err := store.Create(credstore.TypeDocoCDAPIKey, "doco", []byte("dcd_0123456789abcdef"))
 	if err != nil {
 		t.Fatal(err)
@@ -353,7 +353,7 @@ func TestRegisterDococd(t *testing.T) {
 	if err := registerDococd(reg, dir, store, logger); err != nil {
 		t.Fatal(err)
 	}
-	if len(reg.Names()) != 7 {
+	if len(reg.Names()) != 13 {
 		t.Errorf("actions = %v", reg.Names())
 	}
 }

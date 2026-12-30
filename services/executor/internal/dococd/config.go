@@ -1,13 +1,15 @@
 // Package dococd is the doco-cd integration of the executor. It holds the
-// API client and the read-only actions dococd.api.health, dococd.run.list,
+// API client, the read-only actions dococd.api.health, dococd.run.list,
 // dococd.run.get, dococd.project.list, dococd.project.get, dococd.job.list and
-// dococd.syncwindow.list.
+// dococd.syncwindow.list, and the write actions dococd.project.start, .stop,
+// .restart, .recreate, dococd.poll.trigger and dococd.job.run.
 //
 // The client talks to the doco-cd REST API (/v1/api, header x-api-key) with
 // the standard library only. The API key comes from the credential vault
-// (type dococd.apikey), is read per request and never logged. Only GET
-// requests to a fixed allowlist of paths are sent; raw doco-cd JSON never
-// leaves this package. The executor never talks to the Docker socket here.
+// (type dococd.apikey), is read per request and never logged. Only requests
+// to a fixed allowlist of (method, path) pairs are sent (GET plus six POST
+// routes); raw doco-cd JSON never leaves this package. The executor never
+// talks to the Docker socket here.
 package dococd
 
 import (
@@ -39,6 +41,7 @@ const (
 	maxEndpoints      = 32
 	maxContexts       = 32
 	maxRepositories   = 256
+	maxPollRepos      = 64
 )
 
 var (
@@ -48,6 +51,7 @@ var (
 	fingerprintRE  = regexp.MustCompile(`^(?:[0-9A-Fa-f]{64}|(?:[0-9A-Fa-f]{2}:){31}[0-9A-Fa-f]{2})$`)
 	contextNameRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
 	repositoryRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./-]{0,199}$`)
+	referenceRE    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./-]{0,199}$`)
 )
 
 // Endpoint is one doco-cd instance the executor may talk to. The
@@ -63,14 +67,23 @@ var (
 // Repositories lists the repositories whose runs and projects are shown (all
 // when empty).
 type Endpoint struct {
-	Name              string   `json:"name"`
-	URL               string   `json:"url"`
-	CredentialID      string   `json:"credentialId"`
-	CACert            string   `json:"caCert,omitempty"`
-	FingerprintSHA256 string   `json:"fingerprintSha256,omitempty"`
-	TimeoutSeconds    int      `json:"timeoutSeconds,omitempty"`
-	DockerContexts    []string `json:"dockerContexts,omitempty"`
-	Repositories      []string `json:"repositories,omitempty"`
+	Name              string           `json:"name"`
+	URL               string           `json:"url"`
+	CredentialID      string           `json:"credentialId"`
+	CACert            string           `json:"caCert,omitempty"`
+	FingerprintSHA256 string           `json:"fingerprintSha256,omitempty"`
+	TimeoutSeconds    int              `json:"timeoutSeconds,omitempty"`
+	DockerContexts    []string         `json:"dockerContexts,omitempty"`
+	Repositories      []string         `json:"repositories,omitempty"`
+	PollRepositories  []PollRepository `json:"pollRepositories,omitempty"`
+}
+
+// PollRepository is one repository dococd.poll.trigger may poll. URL is https
+// or ssh without userinfo, query or fragment.
+type PollRepository struct {
+	Name      string `json:"name"`
+	URL       string `json:"url"`
+	Reference string `json:"reference,omitempty"`
 }
 
 type fileConfig struct {
@@ -184,7 +197,61 @@ func (e *Endpoint) validate(baseDir string) error {
 	if err := validateList("dockerContexts", e.DockerContexts, maxContexts, contextNameRE); err != nil {
 		return err
 	}
-	return validateList("repositories", e.Repositories, maxRepositories, repositoryRE)
+	if err := validateList("repositories", e.Repositories, maxRepositories, repositoryRE); err != nil {
+		return err
+	}
+	return validatePollRepositories(e.PollRepositories)
+}
+
+// validatePollRepositories checks the pollRepositories list: unique names,
+// https or ssh URLs without userinfo, query or fragment, a plain reference.
+func validatePollRepositories(list []PollRepository) error {
+	if len(list) > maxPollRepos {
+		return fmt.Errorf("pollRepositories has too many entries (max %d)", maxPollRepos)
+	}
+	seen := map[string]bool{}
+	for _, r := range list {
+		if !repositoryRE.MatchString(r.Name) {
+			return fmt.Errorf("pollRepositories name %q must match %s", r.Name, repositoryRE.String())
+		}
+		if seen[r.Name] {
+			return fmt.Errorf("pollRepositories name %q is listed twice", r.Name)
+		}
+		seen[r.Name] = true
+		if err := validateRepoURL(r.URL); err != nil {
+			return fmt.Errorf("pollRepositories %q: %w", r.Name, err)
+		}
+		if r.Reference != "" && (!referenceRE.MatchString(r.Reference) || strings.Contains(r.Reference, "..")) {
+			return fmt.Errorf("pollRepositories %q: reference must match %s", r.Name, referenceRE.String())
+		}
+	}
+	return nil
+}
+
+// validateRepoURL accepts https:// and ssh:// URLs with a host and a path and
+// without userinfo, query, fragment or whitespace.
+func validateRepoURL(raw string) error {
+	if len(raw) > 512 || strings.ContainsAny(raw, " \t\r\n#?\\") {
+		return errors.New("url is invalid")
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("url is invalid")
+	}
+	if u.Scheme != "https" && u.Scheme != "ssh" {
+		return errors.New("url must start with https:// or ssh://")
+	}
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Opaque != "" {
+		return errors.New("url must not contain userinfo, query or fragment")
+	}
+	host := u.Hostname()
+	if host == "" || (!hostnameRE.MatchString(host) && net.ParseIP(host) == nil) {
+		return errors.New("url has no valid host")
+	}
+	if u.Path == "" || u.Path == "/" || strings.Contains(u.Path, "..") {
+		return errors.New("url needs a repository path")
+	}
+	return nil
 }
 
 func (e *Endpoint) validateTLS(https bool, baseDir string) error {
