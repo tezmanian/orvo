@@ -1022,8 +1022,10 @@ offers read actions only; write actions, broker and plugin follow separately.
   Per endpoint: `name`, `url` (`https://host[:port]`, no path, query or
   userinfo), `caCert` or `fingerprintSha256` (exactly one for https, both
   forbidden for http), `timeoutSeconds`, `dockerContexts` (allowlist of Docker
-  contexts an action may name) and `repositories` (runs and projects of other
-  repositories are hidden; all when empty).
+  contexts an action may name) and `repositories` (runs and jobs of other
+  repositories are hidden; all when empty). doco-cd projects carry no
+  repository, so with a repository list the project actions fail closed with
+  `forbidden`.
 - **Transport.** https verifies against the configured CA, or pins the SHA-256
   of the leaf certificate (`InsecureSkipVerify` only together with a
   fail-closed `VerifyConnection`, constant-time comparison, no certificate is an
@@ -1035,28 +1037,35 @@ offers read actions only; write actions, broker and plugin follow separately.
   `url.Error` text is never copied.
 - **Allowlist.** The client has one request function, GET only, with a fixed
   set of routes (pinned in `TestAllowlistIsPinned`): `/v1/health`,
-  `/v1/api/runs`, `/v1/api/runs/{id}`, `/v1/api/projects`,
-  `/v1/api/projects/{name}`, `/v1/api/jobs`, `/v1/api/syncwindows`. Path values
-  are validated by regular expression before `url.PathEscape`.
+  `/v1/api/runs`, `/v1/api/run/{jobID}`, `/v1/api/projects`,
+  `/v1/api/project/{projectName}`, `/v1/api/jobs`, `/v1/api/sync-windows`. Path
+  values are validated by regular expression before `url.PathEscape`.
 - **Errors.** 401, 403 and 409 become `upstream_error` with distinct fixed
   messages (key rejected, role too low, conflict), 404 `not_found`, 503
   `upstream_unavailable`, a timeout `upstream_timeout`, everything else
   `upstream_error`. The upstream body is never passed on. A doco-cd API key
   needs the role `read` (or higher) for these actions.
 - **Actions** (all `viewer`, not destructive, target = endpoint name):
-  `dococd.api.health`; `dococd.run.list` (`limit` 1..100, default 20, `status` in
-  pending/running/success/failed/cancelled, `trigger` in
-  webhook/poll/manual/schedule, `project`, `context`); `dococd.run.get` (`id`);
-  `dococd.project.list` (`context`); `dococd.project.get` (`name`, `context`);
-  `dococd.job.list`; `dococd.syncwindow.list`. A `context` must be in the
-  endpoint's `dockerContexts`. Parameters are validated by the action schema and
-  again in the client, before any request. Responses are mapped to explicit
-  structs; unknown upstream fields are dropped, lists are sorted and capped.
+  `dococd.api.health`; `dococd.run.list` (`limit` 1..200, default 50, `status` in
+  accepted/running/succeeded/failed/skipped, `trigger` in
+  webhook/poll/scheduled_job/mirror_compaction, the filters doco-cd offers);
+  `dococd.run.get` (`id`, the doco-cd job id); `dococd.project.list`
+  (`context`); `dococd.project.get` (`name`, `context`; returns the project's
+  containers); `dococd.job.list`; `dococd.syncwindow.list`. A `context` must be
+  in the endpoint's `dockerContexts`. Parameters are validated by the action
+  schema and again in the client, before any request.
+- **Responses.** doco-cd wraps every answer as `{"content": ..., "job_id": ...}`;
+  the client unwraps `content` (missing means an empty list) and maps it to
+  explicit structs. Unknown upstream fields are dropped, and so are run
+  messages, container diagnostics, container labels and networks, and the last
+  run of a job. Timestamps are normalised to UTC RFC 3339, lists are sorted and
+  capped. A run answer with another job id, or containers of another project,
+  is an `upstream_error`.
 - **Not offered:** deleting projects or stacks, `storage/compact`, Swarm stack
   actions, the MCP server and profiling endpoints.
-- **Caveat.** Paths, filter values and field names follow the doco-cd REST API
-  as described in the ticket; they were not checked against the official
-  documentation in this environment and must be verified before release.
+- **Source.** Paths, filters and field names were checked against the doco-cd
+  REST API documentation and the doco-cd source (`internal/api/openapi.go`,
+  `controlplane.Run`, `scheduler.JobInfo`, `syncwindow.Report`).
 
 ## UniFi integration
 

@@ -20,6 +20,13 @@ const testSecret = "dcd_SENTINEL-7f3a91c2e8b44d05"
 
 const testCredID = "doco-key-1"
 
+// Run ids (doco-cd job ids) used by the fixtures.
+const (
+	runID1 = "11111111-1111-4111-8111-111111111111"
+	runID2 = "22222222-2222-4222-8222-222222222222"
+	runID3 = "33333333-3333-4333-8333-333333333333"
+)
+
 // fakeSecrets is an in-memory SecretSource.
 type fakeSecrets struct {
 	metas   []credstore.Meta
@@ -70,11 +77,11 @@ func newFakeDoco(t *testing.T) *fakeDoco {
 	f := &fakeDoco{fixtures: map[string][]byte{}, t: t}
 	f.fixtures["/v1/health"] = fixture(t, "health.json")
 	f.fixtures["/v1/api/runs"] = fixture(t, "runs.json")
-	f.fixtures["/v1/api/runs/run-1001"] = fixture(t, "run.json")
+	f.fixtures["/v1/api/run/11111111-1111-4111-8111-111111111111"] = fixture(t, "run.json")
 	f.fixtures["/v1/api/projects"] = fixture(t, "projects.json")
-	f.fixtures["/v1/api/projects/web"] = fixture(t, "project.json")
+	f.fixtures["/v1/api/project/web"] = fixture(t, "project.json")
 	f.fixtures["/v1/api/jobs"] = fixture(t, "jobs.json")
-	f.fixtures["/v1/api/syncwindows"] = fixture(t, "syncwindows.json")
+	f.fixtures["/v1/api/sync-windows"] = fixture(t, "syncwindows.json")
 	f.srv = httptest.NewTLSServer(http.HandlerFunc(f.serve))
 	t.Cleanup(f.srv.Close)
 	return f

@@ -1,5 +1,5 @@
-[
-  {"name":"web","repository":"example/web","docker_context":"prod","status":"running","commit":"abc1234","updated_at":"2026-01-02T10:01:00Z","env":{"TOKEN":"must-not-leak"}},
-  {"name":"db","repository":"example/db","docker_context":"prod","status":"running","commit":"def5678","updated_at":"2026-01-02T09:00:00Z"},
-  {"name":"other","repository":"example/other","docker_context":"lab","status":"stopped"}
-]
+{"content":[
+  {"Name":"web","Status":"running(2)","ConfigFiles":"/data/web/compose.yaml"},
+  {"Name":"db","Status":"running(1)"},
+  {"Name":"other","Status":"exited(1)","Reason":"must-not-leak"}
+],"job_id":"5f0c3a52-7e1d-4c39-9a51-0d6f2b8e4a13"}

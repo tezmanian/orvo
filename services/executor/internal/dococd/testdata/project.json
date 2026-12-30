@@ -1,1 +1,4 @@
-{"name":"web","repository":"example/web","docker_context":"prod","status":"running","commit":"abc1234","updated_at":"2026-01-02T10:01:00Z"}
+{"content":[
+  {"ID":"c2","Name":"web-worker-1","Image":"example/web:1.2","Project":"web","Service":"worker","State":"running","Status":"Up 2 hours","ExitCode":0,"Labels":{"secret":"must-not-leak"}},
+  {"ID":"c1","Name":"web-app-1","Image":"example/web:1.2","Project":"web","Service":"app","State":"running","Status":"Up 2 hours (healthy)","Health":"healthy","ExitCode":0,"Networks":["web_default"]}
+],"job_id":"5f0c3a52-7e1d-4c39-9a51-0d6f2b8e4a14"}

@@ -55,7 +55,7 @@ func TestTLSWithCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h.Status != "healthy" || h.Version != "0.99.0" {
+	if h.Status != "healthy" {
 		t.Errorf("health = %+v", h)
 	}
 	keys := f.apiKeys()
@@ -251,7 +251,7 @@ func TestAPIKeyNeverLeaks(t *testing.T) {
 		f.setHandler(echo(status))
 		_, err := f.client(t).Health(context.Background())
 		check(fmt.Sprintf("status %d", status), err)
-		_, err = f.client(t).GetRun(context.Background(), "run-1001")
+		_, err = f.client(t).GetRun(context.Background(), runID1)
 		check(fmt.Sprintf("status %d run", status), err)
 	}
 
@@ -346,12 +346,12 @@ func TestResponseSizeLimit(t *testing.T) {
 	c := f.client(t)
 	c.maxBody = 64
 	f.setHandler(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"status":"` + strings.Repeat("a", 200) + `"}`))
+		_, _ = w.Write([]byte(`{"content":"` + strings.Repeat("a", 200) + `"}`))
 	})
 	if _, err := c.Health(context.Background()); code(err) != action.CodeUpstreamError {
 		t.Errorf("oversize response: %v", err)
 	}
-	f.setHandler(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"status":"ok"}`)) })
+	f.setHandler(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"content":"healthy"}`)) })
 	if _, err := c.Health(context.Background()); err != nil {
 		t.Errorf("response within the limit: %v", err)
 	}
@@ -420,11 +420,11 @@ func TestAllowlistIsPinned(t *testing.T) {
 	sort.Strings(got)
 	want := []string{
 		"GET /v1/api/jobs",
+		"GET /v1/api/project/{name}",
 		"GET /v1/api/projects",
-		"GET /v1/api/projects/{name}",
+		"GET /v1/api/run/{id}",
 		"GET /v1/api/runs",
-		"GET /v1/api/runs/{id}",
-		"GET /v1/api/syncwindows",
+		"GET /v1/api/sync-windows",
 		"GET /v1/health",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -433,10 +433,10 @@ func TestAllowlistIsPinned(t *testing.T) {
 }
 
 func TestBuildPath(t *testing.T) {
-	if p, err := buildPath(routeProject, map[string]string{"name": "web-1"}); err != nil || p != "/v1/api/projects/web-1" {
+	if p, err := buildPath(routeProject, map[string]string{"name": "web-1"}); err != nil || p != "/v1/api/project/web-1" {
 		t.Errorf("project path = %q, %v", p, err)
 	}
-	if p, err := buildPath(routeRun, map[string]string{"id": "run-1"}); err != nil || p != "/v1/api/runs/run-1" {
+	if p, err := buildPath(routeRun, map[string]string{"id": "run-1"}); err != nil || p != "/v1/api/run/run-1" {
 		t.Errorf("run path = %q, %v", p, err)
 	}
 	if _, err := buildPath(route{http.MethodPost, "/v1/api/runs"}, nil); err == nil {
@@ -460,8 +460,7 @@ func TestInvalidInputNeverReachesUpstream(t *testing.T) {
 	c := f.client(t)
 	ctx := context.Background()
 	runCases := []RunQuery{
-		{Limit: -1}, {Limit: 101}, {Status: "bogus"}, {Trigger: "bogus"},
-		{Project: "../x"}, {Project: "UPPER"}, {Context: "evil"}, {Context: "a/b"}, {Context: "prod&x=1"},
+		{Limit: -1}, {Limit: 201}, {Status: "bogus"}, {Status: "success"}, {Trigger: "bogus"}, {Trigger: "manual"},
 	}
 	for _, q := range runCases {
 		if _, err := c.ListRuns(ctx, q); code(err) != action.CodeInvalidParams {
@@ -492,7 +491,7 @@ func TestInvalidInputNeverReachesUpstream(t *testing.T) {
 func TestQueryIsEncoded(t *testing.T) {
 	f := newFakeDoco(t)
 	c := f.client(t)
-	if _, err := c.ListRuns(context.Background(), RunQuery{Limit: 5, Status: "failed", Trigger: "poll", Project: "web", Context: "prod"}); err != nil {
+	if _, err := c.ListRuns(context.Background(), RunQuery{Limit: 5, Status: "failed", Trigger: "scheduled_job"}); err != nil {
 		t.Fatal(err)
 	}
 	seen := f.seen()
@@ -505,7 +504,7 @@ func TestQueryIsEncoded(t *testing.T) {
 	}
 	q := u.Query()
 	if u.Path != "/v1/api/runs" || q.Get("limit") != "5" || q.Get("status") != "failed" ||
-		q.Get("trigger") != "poll" || q.Get("project") != "web" || q.Get("context") != "prod" {
+		q.Get("trigger") != "scheduled_job" || len(q) != 3 {
 		t.Errorf("request = %s", seen[0])
 	}
 }

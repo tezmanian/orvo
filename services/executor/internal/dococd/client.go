@@ -7,7 +7,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -43,11 +42,11 @@ type route struct {
 var (
 	routeHealth      = route{http.MethodGet, "/v1/health"}
 	routeRuns        = route{http.MethodGet, "/v1/api/runs"}
-	routeRun         = route{http.MethodGet, "/v1/api/runs/{id}"}
+	routeRun         = route{http.MethodGet, "/v1/api/run/{id}"}
 	routeProjects    = route{http.MethodGet, "/v1/api/projects"}
-	routeProject     = route{http.MethodGet, "/v1/api/projects/{name}"}
+	routeProject     = route{http.MethodGet, "/v1/api/project/{name}"}
 	routeJobs        = route{http.MethodGet, "/v1/api/jobs"}
-	routeSyncWindows = route{http.MethodGet, "/v1/api/syncwindows"}
+	routeSyncWindows = route{http.MethodGet, "/v1/api/sync-windows"}
 
 	allowedRoutes = []route{routeHealth, routeRuns, routeRun, routeProjects, routeProject, routeJobs, routeSyncWindows}
 )
@@ -211,8 +210,6 @@ type RunQuery struct {
 	Limit   int
 	Status  string
 	Trigger string
-	Project string
-	Context string
 }
 
 func inList(list []string, v string) bool {
@@ -235,17 +232,26 @@ func (c *Client) checkContext(name string) error {
 	return nil
 }
 
+// errProjectsRestricted is returned by the project actions on an endpoint with
+// a repository list: doco-cd projects carry no repository, so the list cannot
+// be enforced and the actions fail closed.
+var errProjectsRestricted = &action.Error{
+	Code:    action.CodeForbidden,
+	Message: "project actions are not available for this endpoint",
+	Reason:  "endpoint has a repository list and doco-cd projects have no repository",
+}
+
 // Health returns GET /v1/health.
 func (c *Client) Health(ctx context.Context) (Health, error) {
 	body, err := c.get(ctx, routeHealth, nil, nil)
 	if err != nil {
 		return Health{}, err
 	}
-	var in apiHealth
-	if err := json.Unmarshal(body, &in); err != nil {
+	var content string
+	if err := decodeContent(body, &content); err != nil {
 		return Health{}, upstreamError("doco-cd returned an error", "unexpected data shape from health")
 	}
-	out, err := mapHealth(in)
+	out, err := mapHealth(content)
 	if err != nil {
 		return Health{}, upstreamError("doco-cd returned an error", "invalid health: "+err.Error())
 	}
@@ -266,14 +272,8 @@ func (c *Client) ListRuns(ctx context.Context, q RunQuery) (RunList, error) {
 	if q.Trigger != "" && !inList(runTriggers, q.Trigger) {
 		return RunList{}, invalidParams("invalid trigger filter")
 	}
-	if q.Project != "" && !projectNameRE.MatchString(q.Project) {
-		return RunList{}, invalidParams("invalid project name")
-	}
-	if err := c.checkContext(q.Context); err != nil {
-		return RunList{}, err
-	}
 	query := url.Values{"limit": {strconv.Itoa(q.Limit)}}
-	for k, v := range map[string]string{"status": q.Status, "trigger": q.Trigger, "project": q.Project, "context": q.Context} {
+	for k, v := range map[string]string{"status": q.Status, "trigger": q.Trigger} {
 		if v != "" {
 			query.Set(k, v)
 		}
@@ -282,8 +282,8 @@ func (c *Client) ListRuns(ctx context.Context, q RunQuery) (RunList, error) {
 	if err != nil {
 		return RunList{}, err
 	}
-	in, err := decodeList[apiRun](body, "runs")
-	if err != nil {
+	var in []apiRun
+	if err := decodeContent(body, &in); err != nil {
 		return RunList{}, upstreamError("doco-cd returned an error", "invalid runs: "+err.Error())
 	}
 	out, err := mapRuns(in, c.ep.Repositories, q.Limit)
@@ -293,19 +293,22 @@ func (c *Client) ListRuns(ctx context.Context, q RunQuery) (RunList, error) {
 	return out, nil
 }
 
-// GetRun returns GET /v1/api/runs/{id}.
+// GetRun returns GET /v1/api/run/{id}.
 func (c *Client) GetRun(ctx context.Context, id string) (Run, error) {
 	body, err := c.get(ctx, routeRun, map[string]string{"id": id}, nil)
 	if err != nil {
 		return Run{}, err
 	}
 	var in apiRun
-	if err := json.Unmarshal(body, &in); err != nil {
+	if err := decodeContent(body, &in); err != nil {
 		return Run{}, upstreamError("doco-cd returned an error", "unexpected data shape from run")
 	}
 	out, err := mapRun(in)
 	if err != nil {
 		return Run{}, upstreamError("doco-cd returned an error", "invalid run: "+err.Error())
+	}
+	if out.ID != id {
+		return Run{}, upstreamError("doco-cd returned an error", "run id does not match the request")
 	}
 	if !repoAllowed(c.ep.Repositories, out.Repository) {
 		return Run{}, &action.Error{Code: action.CodeNotFound, Message: "not found", Reason: "run repository not in the endpoint repository list"}
@@ -315,6 +318,9 @@ func (c *Client) GetRun(ctx context.Context, id string) (Run, error) {
 
 // ListProjects returns GET /v1/api/projects, optionally for one Docker context.
 func (c *Client) ListProjects(ctx context.Context, dockerContext string) (ProjectList, error) {
+	if len(c.ep.Repositories) > 0 {
+		return ProjectList{}, errProjectsRestricted
+	}
 	if err := c.checkContext(dockerContext); err != nil {
 		return ProjectList{}, err
 	}
@@ -326,21 +332,25 @@ func (c *Client) ListProjects(ctx context.Context, dockerContext string) (Projec
 	if err != nil {
 		return ProjectList{}, err
 	}
-	in, err := decodeList[apiProject](body, "projects")
-	if err != nil {
+	var in []apiProject
+	if err := decodeContent(body, &in); err != nil {
 		return ProjectList{}, upstreamError("doco-cd returned an error", "invalid projects: "+err.Error())
 	}
-	out, err := mapProjects(in, c.ep.Repositories)
+	out, err := mapProjects(in)
 	if err != nil {
 		return ProjectList{}, upstreamError("doco-cd returned an error", "invalid projects: "+err.Error())
 	}
 	return out, nil
 }
 
-// GetProject returns GET /v1/api/projects/{name}.
-func (c *Client) GetProject(ctx context.Context, name, dockerContext string) (Project, error) {
+// GetProject returns the containers of one project:
+// GET /v1/api/project/{name}.
+func (c *Client) GetProject(ctx context.Context, name, dockerContext string) (ProjectDetail, error) {
+	if len(c.ep.Repositories) > 0 {
+		return ProjectDetail{}, errProjectsRestricted
+	}
 	if err := c.checkContext(dockerContext); err != nil {
-		return Project{}, err
+		return ProjectDetail{}, err
 	}
 	var query url.Values
 	if dockerContext != "" {
@@ -348,18 +358,15 @@ func (c *Client) GetProject(ctx context.Context, name, dockerContext string) (Pr
 	}
 	body, err := c.get(ctx, routeProject, map[string]string{"name": name}, query)
 	if err != nil {
-		return Project{}, err
+		return ProjectDetail{}, err
 	}
-	var in apiProject
-	if err := json.Unmarshal(body, &in); err != nil {
-		return Project{}, upstreamError("doco-cd returned an error", "unexpected data shape from project")
+	var in []apiContainer
+	if err := decodeContent(body, &in); err != nil {
+		return ProjectDetail{}, upstreamError("doco-cd returned an error", "unexpected data shape from project")
 	}
-	out, err := mapProject(in)
+	out, err := mapProjectDetail(name, in)
 	if err != nil {
-		return Project{}, upstreamError("doco-cd returned an error", "invalid project: "+err.Error())
-	}
-	if !repoAllowed(c.ep.Repositories, out.Repository) {
-		return Project{}, &action.Error{Code: action.CodeNotFound, Message: "not found", Reason: "project repository not in the endpoint repository list"}
+		return ProjectDetail{}, upstreamError("doco-cd returned an error", "invalid project: "+err.Error())
 	}
 	return out, nil
 }
@@ -370,25 +377,25 @@ func (c *Client) ListJobs(ctx context.Context) (JobList, error) {
 	if err != nil {
 		return JobList{}, err
 	}
-	in, err := decodeList[apiJob](body, "jobs")
-	if err != nil {
+	var in []apiJob
+	if err := decodeContent(body, &in); err != nil {
 		return JobList{}, upstreamError("doco-cd returned an error", "invalid jobs: "+err.Error())
 	}
-	out, err := mapJobs(in)
+	out, err := mapJobs(in, c.ep.Repositories)
 	if err != nil {
 		return JobList{}, upstreamError("doco-cd returned an error", "invalid jobs: "+err.Error())
 	}
 	return out, nil
 }
 
-// ListSyncWindows returns GET /v1/api/syncwindows.
+// ListSyncWindows returns GET /v1/api/sync-windows.
 func (c *Client) ListSyncWindows(ctx context.Context) (SyncWindowList, error) {
 	body, err := c.get(ctx, routeSyncWindows, nil, nil)
 	if err != nil {
 		return SyncWindowList{}, err
 	}
-	in, err := decodeList[apiSyncWindow](body, "syncwindows")
-	if err != nil {
+	var in apiSyncReport
+	if err := decodeContent(body, &in); err != nil {
 		return SyncWindowList{}, upstreamError("doco-cd returned an error", "invalid sync windows: "+err.Error())
 	}
 	out, err := mapSyncWindows(in)

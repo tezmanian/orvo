@@ -101,7 +101,9 @@ These rules apply to every feature and every plugin:
   http only for loopback IPs). Seven read-only actions (`viewer`):
   `dococd.api.health`, `dococd.run.list`, `dococd.run.get`, `dococd.project.list`,
   `dococd.project.get`, `dococd.job.list` and `dococd.syncwindow.list`. Docker
-  contexts must be on a per-endpoint allowlist. No deletes, no storage
+  contexts must be on a per-endpoint allowlist. An optional repository list
+  hides runs and jobs of other repositories; project actions are then refused,
+  because doco-cd projects have no repository. No deletes, no storage
   compaction (ARCHITECTURE.md, "doco-cd integration").
 - **Proxmox power actions.** `proxmox.guest.start` (`operator`) and
   `proxmox.guest.shutdown`, `.reboot`, `.stop` (`operator`, destructive,

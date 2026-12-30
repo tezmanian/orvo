@@ -16,16 +16,16 @@ var (
 	runIDRE       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
 )
 
-// Filter enums of dococd.run.list.
+// Filter enums of dococd.run.list, as defined by the doco-cd REST API.
 var (
-	runStatuses = []string{"pending", "running", "success", "failed", "cancelled"}
-	runTriggers = []string{"webhook", "poll", "manual", "schedule"}
+	runStatuses = []string{"accepted", "running", "succeeded", "failed", "skipped"}
+	runTriggers = []string{"webhook", "poll", "scheduled_job", "mirror_compaction"}
 )
 
-// List limits.
+// List limits. defaultRunLimit and maxRunLimit match doco-cd's own limits.
 const (
-	defaultRunLimit = 20
-	maxRunLimit     = 100
+	defaultRunLimit = 50
+	maxRunLimit     = 200
 	maxListItems    = 500
 	maxFieldLen     = 200
 )
@@ -34,8 +34,7 @@ const (
 
 // Health is the result of dococd.api.health.
 type Health struct {
-	Status  string `json:"status"`
-	Version string `json:"version,omitempty"`
+	Status string `json:"status"`
 }
 
 // RunList is the result of dococd.run.list.
@@ -45,14 +44,23 @@ type RunList struct {
 
 // Run is one doco-cd deployment run.
 type Run struct {
-	ID         string `json:"id"`
-	Project    string `json:"project"`
-	Repository string `json:"repository,omitempty"`
-	Status     string `json:"status"`
-	Trigger    string `json:"trigger,omitempty"`
-	Commit     string `json:"commit,omitempty"`
-	StartedAt  string `json:"startedAt,omitempty"`
-	FinishedAt string `json:"finishedAt,omitempty"`
+	ID          string          `json:"id"`
+	Trigger     string          `json:"trigger,omitempty"`
+	Status      string          `json:"status"`
+	Repository  string          `json:"repository,omitempty"`
+	Target      string          `json:"target,omitempty"`
+	Revision    string          `json:"revision,omitempty"`
+	Deployments []RunDeployment `json:"deployments"`
+	CreatedAt   string          `json:"createdAt,omitempty"`
+	StartedAt   string          `json:"startedAt,omitempty"`
+	FinishedAt  string          `json:"finishedAt,omitempty"`
+	UpdatedAt   string          `json:"updatedAt,omitempty"`
+}
+
+// RunDeployment is one stack deployment observed during a run.
+type RunDeployment struct {
+	Stack   string `json:"stack,omitempty"`
+	Context string `json:"context,omitempty"`
 }
 
 // ProjectList is the result of dococd.project.list.
@@ -60,14 +68,28 @@ type ProjectList struct {
 	Projects []Project `json:"projects"`
 }
 
-// Project is one deployed compose project.
+// Project is one Compose project.
 type Project struct {
-	Name       string `json:"name"`
-	Repository string `json:"repository,omitempty"`
-	Context    string `json:"context,omitempty"`
-	Status     string `json:"status,omitempty"`
-	Commit     string `json:"commit,omitempty"`
-	UpdatedAt  string `json:"updatedAt,omitempty"`
+	Name   string `json:"name"`
+	Status string `json:"status,omitempty"`
+}
+
+// ProjectDetail is the result of dococd.project.get: the project's containers.
+type ProjectDetail struct {
+	Name       string      `json:"name"`
+	Containers []Container `json:"containers"`
+}
+
+// Container is one container of a Compose project. Labels and environment are
+// deliberately not passed on.
+type Container struct {
+	Name     string `json:"name"`
+	Service  string `json:"service,omitempty"`
+	Image    string `json:"image,omitempty"`
+	State    string `json:"state,omitempty"`
+	Status   string `json:"status,omitempty"`
+	Health   string `json:"health,omitempty"`
+	ExitCode int    `json:"exitCode"`
 }
 
 // JobList is the result of dococd.job.list.
@@ -75,101 +97,126 @@ type JobList struct {
 	Jobs []Job `json:"jobs"`
 }
 
-// Job is one scheduled (poll) job.
+// Job is one scheduled job.
 type Job struct {
-	ID         string `json:"id"`
-	Project    string `json:"project,omitempty"`
-	Repository string `json:"repository,omitempty"`
+	Name       string `json:"name"`
+	Context    string `json:"context,omitempty"`
+	Stack      string `json:"stack,omitempty"`
 	Schedule   string `json:"schedule,omitempty"`
 	Status     string `json:"status,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Enabled    bool   `json:"enabled"`
 	LastRunAt  string `json:"lastRunAt,omitempty"`
 	NextRunAt  string `json:"nextRunAt,omitempty"`
 }
 
 // SyncWindowList is the result of dococd.syncwindow.list.
 type SyncWindowList struct {
+	Time        string       `json:"time,omitempty"`
 	SyncWindows []SyncWindow `json:"syncWindows"`
 }
 
 // SyncWindow is one sync window (deployment time window).
 type SyncWindow struct {
-	Name     string `json:"name"`
-	Project  string `json:"project,omitempty"`
-	Kind     string `json:"kind,omitempty"`
-	Schedule string `json:"schedule,omitempty"`
-	Duration string `json:"duration,omitempty"`
-	Active   bool   `json:"active"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind,omitempty"`
+	Schedule    string `json:"schedule,omitempty"`
+	Duration    string `json:"duration,omitempty"`
+	Timezone    string `json:"timezone,omitempty"`
+	ManualSync  bool   `json:"manualSync"`
+	Active      bool   `json:"active"`
+	ActiveSince string `json:"activeSince,omitempty"`
+	ActiveUntil string `json:"activeUntil,omitempty"`
+	NextStart   string `json:"nextStart,omitempty"`
 }
 
 // --- Upstream structs (unknown fields are ignored) ---
 
-type apiHealth struct {
-	Status  string `json:"status"`
-	Version string `json:"version"`
+// apiEnvelope is doco-cd's response envelope: {"content": ..., "job_id": ...}.
+type apiEnvelope struct {
+	Content json.RawMessage `json:"content"`
+}
+
+type apiRunTarget struct {
+	Stack   string `json:"stack"`
+	Context string `json:"context"`
 }
 
 type apiRun struct {
-	ID         string `json:"id"`
-	Project    string `json:"project"`
-	Repository string `json:"repository"`
-	Status     string `json:"status"`
-	Trigger    string `json:"trigger"`
-	Commit     string `json:"commit"`
-	StartedAt  string `json:"started_at"`
-	FinishedAt string `json:"finished_at"`
+	JobID       string         `json:"job_id"`
+	Trigger     string         `json:"trigger"`
+	Status      string         `json:"status"`
+	Repository  string         `json:"repository"`
+	Target      string         `json:"target"`
+	Revision    string         `json:"revision"`
+	Deployments []apiRunTarget `json:"deployments"`
+	CreatedAt   string         `json:"created_at"`
+	StartedAt   string         `json:"started_at"`
+	FinishedAt  string         `json:"finished_at"`
+	UpdatedAt   string         `json:"updated_at"`
 }
 
+// apiProject uses the Docker Compose field names doco-cd passes through.
 type apiProject struct {
-	Name       string `json:"name"`
-	Repository string `json:"repository"`
-	Context    string `json:"docker_context"`
-	Status     string `json:"status"`
-	Commit     string `json:"commit"`
-	UpdatedAt  string `json:"updated_at"`
+	Name   string `json:"Name"`
+	Status string `json:"Status"`
+}
+
+type apiContainer struct {
+	Name     string `json:"Name"`
+	Project  string `json:"Project"`
+	Service  string `json:"Service"`
+	Image    string `json:"Image"`
+	State    string `json:"State"`
+	Status   string `json:"Status"`
+	Health   string `json:"Health"`
+	ExitCode int    `json:"ExitCode"`
 }
 
 type apiJob struct {
-	ID         string `json:"id"`
-	Project    string `json:"project"`
-	Repository string `json:"repository"`
+	Name       string `json:"name"`
+	Context    string `json:"context"`
+	Stack      string `json:"stack"`
 	Schedule   string `json:"schedule"`
 	Status     string `json:"status"`
+	Repository string `json:"repository"`
+	Enabled    bool   `json:"enabled"`
 	LastRunAt  string `json:"last_run_at"`
 	NextRunAt  string `json:"next_run_at"`
 }
 
 type apiSyncWindow struct {
-	Name     string `json:"name"`
-	Project  string `json:"project"`
-	Kind     string `json:"kind"`
-	Schedule string `json:"schedule"`
-	Duration string `json:"duration"`
-	Active   bool   `json:"active"`
+	Name        string `json:"name"`
+	Kind        string `json:"kind"`
+	Schedule    string `json:"schedule"`
+	Duration    string `json:"duration"`
+	Timezone    string `json:"timezone"`
+	ManualSync  bool   `json:"manual_sync"`
+	Active      bool   `json:"active"`
+	ActiveSince string `json:"active_since"`
+	ActiveUntil string `json:"active_until"`
+	NextStart   string `json:"next_start"`
 }
 
-// decodeList decodes a list that doco-cd sends either as a bare JSON array or
-// wrapped in an object under key.
-func decodeList[T any](body []byte, key string) ([]T, error) {
-	trimmed := strings.TrimSpace(string(body))
-	var out []T
-	if strings.HasPrefix(trimmed, "[") {
-		if err := json.Unmarshal(body, &out); err != nil {
-			return nil, errors.New("unexpected list shape")
-		}
-		return out, nil
+type apiSyncReport struct {
+	Time    string          `json:"time"`
+	Windows []apiSyncWindow `json:"windows"`
+}
+
+// decodeContent unwraps doco-cd's envelope and decodes its content into out.
+// A missing or null content leaves out unchanged (an empty list).
+func decodeContent(body []byte, out any) error {
+	var env apiEnvelope
+	if err := json.Unmarshal(body, &env); err != nil {
+		return errors.New("unexpected response shape")
 	}
-	var wrap map[string]json.RawMessage
-	if err := json.Unmarshal(body, &wrap); err != nil {
-		return nil, errors.New("unexpected list shape")
+	if len(env.Content) == 0 || string(env.Content) == "null" {
+		return nil
 	}
-	raw, ok := wrap[key]
-	if !ok || string(raw) == "null" {
-		return nil, nil
+	if err := json.Unmarshal(env.Content, out); err != nil {
+		return errors.New("unexpected content shape")
 	}
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, errors.New("unexpected list shape")
-	}
-	return out, nil
+	return nil
 }
 
 // clean removes control characters and shortens s to maxFieldLen runes.
@@ -199,27 +246,37 @@ func cleanTime(s string) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-func mapHealth(in apiHealth) (Health, error) {
-	st := clean(in.Status)
+func mapHealth(content string) (Health, error) {
+	st := clean(content)
 	if st == "" {
 		return Health{}, errors.New("health status missing")
 	}
-	return Health{Status: st, Version: clean(in.Version)}, nil
+	return Health{Status: st}, nil
 }
 
 func mapRun(in apiRun) (Run, error) {
-	if !runIDRE.MatchString(in.ID) {
+	if !runIDRE.MatchString(in.JobID) {
 		return Run{}, errors.New("run has an invalid id")
 	}
+	deps := []RunDeployment{}
+	for _, d := range in.Deployments {
+		deps = append(deps, RunDeployment{Stack: clean(d.Stack), Context: clean(d.Context)})
+		if len(deps) == maxListItems {
+			break
+		}
+	}
 	return Run{
-		ID:         in.ID,
-		Project:    clean(in.Project),
-		Repository: clean(in.Repository),
-		Status:     clean(in.Status),
-		Trigger:    clean(in.Trigger),
-		Commit:     clean(in.Commit),
-		StartedAt:  cleanTime(in.StartedAt),
-		FinishedAt: cleanTime(in.FinishedAt),
+		ID:          in.JobID,
+		Trigger:     clean(in.Trigger),
+		Status:      clean(in.Status),
+		Repository:  clean(in.Repository),
+		Target:      clean(in.Target),
+		Revision:    clean(in.Revision),
+		Deployments: deps,
+		CreatedAt:   cleanTime(in.CreatedAt),
+		StartedAt:   cleanTime(in.StartedAt),
+		FinishedAt:  cleanTime(in.FinishedAt),
+		UpdatedAt:   cleanTime(in.UpdatedAt),
 	}, nil
 }
 
@@ -239,8 +296,8 @@ func mapRuns(in []apiRun, repos []string, limit int) (RunList, error) {
 	}
 	sort.SliceStable(out.Runs, func(i, j int) bool {
 		a, b := out.Runs[i], out.Runs[j]
-		if a.StartedAt != b.StartedAt {
-			return a.StartedAt > b.StartedAt
+		if a.CreatedAt != b.CreatedAt {
+			return a.CreatedAt > b.CreatedAt
 		}
 		return a.ID < b.ID
 	})
@@ -250,31 +307,13 @@ func mapRuns(in []apiRun, repos []string, limit int) (RunList, error) {
 	return out, nil
 }
 
-func mapProject(in apiProject) (Project, error) {
-	if !projectNameRE.MatchString(in.Name) {
-		return Project{}, errors.New("project has an invalid name")
-	}
-	return Project{
-		Name:       in.Name,
-		Repository: clean(in.Repository),
-		Context:    clean(in.Context),
-		Status:     clean(in.Status),
-		Commit:     clean(in.Commit),
-		UpdatedAt:  cleanTime(in.UpdatedAt),
-	}, nil
-}
-
-func mapProjects(in []apiProject, repos []string) (ProjectList, error) {
+func mapProjects(in []apiProject) (ProjectList, error) {
 	out := ProjectList{Projects: []Project{}}
 	for _, p := range in {
-		m, err := mapProject(p)
-		if err != nil {
-			return ProjectList{}, err
+		if !projectNameRE.MatchString(p.Name) {
+			return ProjectList{}, errors.New("project has an invalid name")
 		}
-		if !repoAllowed(repos, m.Repository) {
-			continue
-		}
-		out.Projects = append(out.Projects, m)
+		out.Projects = append(out.Projects, Project{Name: p.Name, Status: clean(p.Status)})
 	}
 	sort.SliceStable(out.Projects, func(i, j int) bool { return out.Projects[i].Name < out.Projects[j].Name })
 	if len(out.Projects) > maxListItems {
@@ -283,53 +322,94 @@ func mapProjects(in []apiProject, repos []string) (ProjectList, error) {
 	return out, nil
 }
 
-func mapJobs(in []apiJob) (JobList, error) {
-	out := JobList{Jobs: []Job{}}
-	for _, j := range in {
-		id := clean(j.ID)
-		if id == "" {
-			return JobList{}, errors.New("job has no id")
+// mapProjectDetail maps the containers of project name. Containers that name
+// another project are rejected as an upstream error.
+func mapProjectDetail(name string, in []apiContainer) (ProjectDetail, error) {
+	out := ProjectDetail{Name: name, Containers: []Container{}}
+	for _, c := range in {
+		if c.Project != "" && c.Project != name {
+			return ProjectDetail{}, errors.New("container of another project")
 		}
-		out.Jobs = append(out.Jobs, Job{
-			ID:         id,
-			Project:    clean(j.Project),
-			Repository: clean(j.Repository),
-			Schedule:   clean(j.Schedule),
-			Status:     clean(j.Status),
-			LastRunAt:  cleanTime(j.LastRunAt),
-			NextRunAt:  cleanTime(j.NextRunAt),
+		cn := clean(c.Name)
+		if cn == "" {
+			return ProjectDetail{}, errors.New("container has no name")
+		}
+		out.Containers = append(out.Containers, Container{
+			Name:     cn,
+			Service:  clean(c.Service),
+			Image:    clean(c.Image),
+			State:    clean(c.State),
+			Status:   clean(c.Status),
+			Health:   clean(c.Health),
+			ExitCode: c.ExitCode,
 		})
 	}
-	sort.SliceStable(out.Jobs, func(i, j int) bool { return out.Jobs[i].ID < out.Jobs[j].ID })
+	sort.SliceStable(out.Containers, func(i, j int) bool { return out.Containers[i].Name < out.Containers[j].Name })
+	if len(out.Containers) > maxListItems {
+		out.Containers = out.Containers[:maxListItems]
+	}
+	return out, nil
+}
+
+// mapJobs maps, filters by repositories (all when empty) and sorts by context
+// and name.
+func mapJobs(in []apiJob, repos []string) (JobList, error) {
+	out := JobList{Jobs: []Job{}}
+	for _, j := range in {
+		name := clean(j.Name)
+		if name == "" {
+			return JobList{}, errors.New("job has no name")
+		}
+		m := Job{
+			Name:       name,
+			Context:    clean(j.Context),
+			Stack:      clean(j.Stack),
+			Schedule:   clean(j.Schedule),
+			Status:     clean(j.Status),
+			Repository: clean(j.Repository),
+			Enabled:    j.Enabled,
+			LastRunAt:  cleanTime(j.LastRunAt),
+			NextRunAt:  cleanTime(j.NextRunAt),
+		}
+		if !repoAllowed(repos, m.Repository) {
+			continue
+		}
+		out.Jobs = append(out.Jobs, m)
+	}
+	sort.SliceStable(out.Jobs, func(i, j int) bool {
+		a, b := out.Jobs[i], out.Jobs[j]
+		if a.Context != b.Context {
+			return a.Context < b.Context
+		}
+		return a.Name < b.Name
+	})
 	if len(out.Jobs) > maxListItems {
 		out.Jobs = out.Jobs[:maxListItems]
 	}
 	return out, nil
 }
 
-func mapSyncWindows(in []apiSyncWindow) (SyncWindowList, error) {
-	out := SyncWindowList{SyncWindows: []SyncWindow{}}
-	for _, w := range in {
+func mapSyncWindows(in apiSyncReport) (SyncWindowList, error) {
+	out := SyncWindowList{Time: cleanTime(in.Time), SyncWindows: []SyncWindow{}}
+	for _, w := range in.Windows {
 		name := clean(w.Name)
 		if name == "" {
 			return SyncWindowList{}, errors.New("sync window has no name")
 		}
 		out.SyncWindows = append(out.SyncWindows, SyncWindow{
-			Name:     name,
-			Project:  clean(w.Project),
-			Kind:     clean(w.Kind),
-			Schedule: clean(w.Schedule),
-			Duration: clean(w.Duration),
-			Active:   w.Active,
+			Name:        name,
+			Kind:        clean(w.Kind),
+			Schedule:    clean(w.Schedule),
+			Duration:    clean(w.Duration),
+			Timezone:    clean(w.Timezone),
+			ManualSync:  w.ManualSync,
+			Active:      w.Active,
+			ActiveSince: cleanTime(w.ActiveSince),
+			ActiveUntil: cleanTime(w.ActiveUntil),
+			NextStart:   cleanTime(w.NextStart),
 		})
 	}
-	sort.SliceStable(out.SyncWindows, func(i, j int) bool {
-		a, b := out.SyncWindows[i], out.SyncWindows[j]
-		if a.Name != b.Name {
-			return a.Name < b.Name
-		}
-		return a.Project < b.Project
-	})
+	sort.SliceStable(out.SyncWindows, func(i, j int) bool { return out.SyncWindows[i].Name < out.SyncWindows[j].Name })
 	if len(out.SyncWindows) > maxListItems {
 		out.SyncWindows = out.SyncWindows[:maxListItems]
 	}

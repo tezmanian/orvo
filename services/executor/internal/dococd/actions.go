@@ -38,10 +38,6 @@ func contextField() action.Field {
 	return action.Field{Name: "context", Type: action.String, MinLen: 1, MaxLen: 63, Pattern: contextNameRE}
 }
 
-func projectField(required bool) action.Field {
-	return action.Field{Name: "project", Type: action.String, Required: required, MinLen: 1, MaxLen: 100, Pattern: projectNameRE}
-}
-
 func registerClients(reg *action.Registry, clients map[string]*Client) error {
 	lookup := func(call action.Call) (*Client, error) {
 		c, ok := clients[call.Target]
@@ -73,11 +69,8 @@ func registerClients(reg *action.Registry, clients map[string]*Client) error {
 				{Name: "limit", Type: action.Int, Min: 1, Max: maxRunLimit},
 				{Name: "status", Type: action.Enum, Enum: runStatuses},
 				{Name: "trigger", Type: action.Enum, Enum: runTriggers},
-				projectField(false),
-				contextField(),
 			},
-			// Four keys is the maximum; trigger is left out of the audit.
-			AuditKeys: []string{"limit", "status", "project", "context"},
+			AuditKeys: []string{"limit", "status", "trigger"},
 			Handler: func(ctx context.Context, call action.Call) (any, error) {
 				c, err := lookup(call)
 				if err != nil {
@@ -87,15 +80,12 @@ func registerClients(reg *action.Registry, clients map[string]*Client) error {
 					Limit:   int(call.Params.Int("limit")),
 					Status:  call.Params.String("status"),
 					Trigger: call.Params.String("trigger"),
-					Project: call.Params.String("project"),
-					Context: call.Params.String("context"),
 				}
 				if q.Limit != 0 {
 					action.AddAuditDetail(ctx, "limit", strconv.Itoa(q.Limit))
 				}
 				action.AddAuditDetail(ctx, "status", q.Status)
-				action.AddAuditDetail(ctx, "project", q.Project)
-				action.AddAuditDetail(ctx, "context", q.Context)
+				action.AddAuditDetail(ctx, "trigger", q.Trigger)
 				return c.ListRuns(ctx, q)
 			},
 		},
