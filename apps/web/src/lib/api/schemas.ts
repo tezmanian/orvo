@@ -80,6 +80,7 @@ export const CREDENTIAL_TYPES = [
   'unifi.login',
   'tailscale.apikey',
   'kubeconfig',
+  'dococd.apikey',
 ] as const;
 export type CredentialType = (typeof CREDENTIAL_TYPES)[number];
 

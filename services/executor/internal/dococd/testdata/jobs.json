@@ -1,0 +1,4 @@
+{"content":[
+  {"name":"web-backup","context":"prod","stack":"web","mode":"compose","schedule":"@every 5m","status":"idle","repository":"example/web","enabled":true,"skip_running":true,"valid":true,"last_run_at":"2026-01-02T10:00:00Z","next_run_at":"2026-01-02T10:05:00Z","last_run":{"job_id":"x","message":"must-not-leak"}},
+  {"name":"db-vacuum","context":"prod","stack":"db","mode":"compose","schedule":"0 * * * *","status":"running","repository":"example/db","enabled":true,"valid":true}
+],"job_id":"5f0c3a52-7e1d-4c39-9a51-0d6f2b8e4a15"}

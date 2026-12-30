@@ -1,0 +1,4 @@
+{"content":{"time":"2026-01-03T10:00:00+01:00","windows":[
+  {"name":"night","kind":"allow","schedule":"0 2 * * *","duration":"2h0m0s","timezone":"Europe/Berlin","repositories":[],"deployments":["web"],"contexts":[],"manual_sync":false,"active":false,"next_start":"2026-01-04T02:00:00+01:00"},
+  {"name":"freeze","kind":"deny","schedule":"0 0 24 12 *","duration":"72h0m0s","timezone":"","repositories":["example/*"],"deployments":[],"contexts":[],"manual_sync":true,"active":true,"active_since":"2025-12-24T00:00:00+01:00","active_until":"2025-12-27T00:00:00+01:00"}
+]},"job_id":"5f0c3a52-7e1d-4c39-9a51-0d6f2b8e4a16"}

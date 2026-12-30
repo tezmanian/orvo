@@ -1,0 +1,5 @@
+{"content":[
+  {"Name":"web","Status":"running(2)","ConfigFiles":"/data/web/compose.yaml"},
+  {"Name":"db","Status":"running(1)"},
+  {"Name":"other","Status":"exited(1)","Reason":"must-not-leak"}
+],"job_id":"5f0c3a52-7e1d-4c39-9a51-0d6f2b8e4a13"}
